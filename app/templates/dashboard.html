@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — IT Help Desk{% endblock %}
+{% block content %}
+<div class="bg-white p-4 border rounded-3 mb-3">
+  <h1 class="h4">Dashboard</h1>
+  <p class="mb-1"><strong>Name:</strong> {{ user.full_name }}</p>
+  <p class="mb-1"><strong>Email:</strong> {{ user.email }}</p>
+  <p class="mb-3"><strong>Role:</strong> {{ user.role }}</p>
+  <a class="btn btn-primary me-2" href="{{ url_for('tickets.list_tickets') }}">View Tickets</a>
+  {% if user.role == "USER" %}
+    <a class="btn btn-outline-primary me-2" href="{{ url_for('tickets.new_ticket') }}">Submit Ticket</a>
+  {% endif %}
+  {% if user.role == "TECHNICIAN" %}
+    <a class="btn btn-outline-success" href="{{ url_for('tickets.list_tickets', unassigned='1') }}">Unassigned Queue</a>
+  {% endif %}
+  {% if user.role == "ADMIN" %}
+    <a class="btn btn-outline-dark" href="{{ url_for('admin.users_list') }}">Manage Users</a>
+  {% endif %}
+</div>
+{% endblock %}

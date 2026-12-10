@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Welcome — IT Help Desk{% endblock %}
+{% block content %}
+<div class="p-5 bg-white border rounded-3">
+  <h1 class="display-6">IT Help Desk Ticketing System</h1>
+  <p class="lead text-muted">Submit, track, claim, resolve, and verify IT support requests.</p>
+  {% if not session.get("user_id") %}
+    <a href="{{ url_for('auth.login') }}" class="btn btn-primary me-2">Login</a>
+    <a href="{{ url_for('auth.register') }}" class="btn btn-outline-secondary">Create Requester Account</a>
+  {% else %}
+    <a href="{{ url_for('main.dashboard') }}" class="btn btn-primary">Go to Dashboard</a>
+  {% endif %}
+</div>
+{% endblock %}

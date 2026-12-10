@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Tickets — IT Help Desk{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="h4 mb-0">Tickets</h1>
+  <div>
+    {% if user.role == "TECHNICIAN" %}
+      <a class="btn btn-outline-primary me-2" href="{{ url_for('tickets.list_tickets', unassigned='1') }}">Unassigned Queue</a>
+    {% endif %}
+    {% if user.role == "USER" %}
+      <a class="btn btn-primary" href="{{ url_for('tickets.new_ticket') }}">New Ticket</a>
+    {% endif %}
+  </div>
+</div>
+
+<form class="row g-2 mb-3 bg-white p-3 border rounded-3" method="get" action="{{ url_for('tickets.list_tickets') }}">
+  <div class="col-md-3">
+    <select class="form-select" name="status">
+      <option value="">All Statuses</option>
+      {% for st in ["OPEN", "IN_PROGRESS", "RESOLVED", "REOPENED", "CLOSED"] %}
+        <option value="{{ st }}" {{ 'selected' if request.args.get('status') == st else '' }}>{{ st }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-3">
+    <select class="form-select" name="priority">
+      <option value="">All Priorities</option>
+      {% for prio in priorities %}
+        <option value="{{ prio }}" {{ 'selected' if request.args.get('priority') == prio else '' }}>{{ prio }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-4">
+    <select class="form-select" name="category">
+      <option value="">All Categories</option>
+      {% for cat in categories %}
+        <option value="{{ cat }}" {{ 'selected' if request.args.get('category') == cat else '' }}>{{ cat }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-2 d-grid">
+    <button class="btn btn-secondary" type="submit">Filter</button>
+  </div>
+</form>
+
+<div class="bg-white border rounded-3 table-responsive">
+  <table class="table table-hover mb-0">
+    <thead class="table-light">
+      <tr>
+        <th>Reference</th>
+        <th>Title</th>
+        <th>Category</th>
+        <th>Priority</th>
+        <th>Status</th>
+        <th>Requester</th>
+        <th>Assignee</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for t in tickets %}
+        <tr>
+          <td><a href="{{ url_for('tickets.ticket_detail', ticket_id=t.id) }}">{{ t.ticket_reference }}</a></td>
+          <td>{{ t.title }}</td>
+          <td>{{ t.category }}</td>
+          <td>{{ t.priority }}</td>
+          <td>{{ t.status }}</td>
+          <td>{{ t.requester.full_name }}</td>
+          <td>{{ t.technician.full_name if t.technician else "Unassigned" }}</td>
+          <td>
+            <a class="btn btn-sm btn-outline-dark" href="{{ url_for('tickets.ticket_detail', ticket_id=t.id) }}">View</a>
+            {% if user.role == "TECHNICIAN" and not t.assigned_to and t.status in ("OPEN", "REOPENED") %}
+              <form class="d-inline" method="post" action="{{ url_for('tickets.claim_ticket_post', ticket_id=t.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-sm btn-success" type="submit">Claim</button>
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="8" class="text-center text-muted py-4">No tickets found.</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

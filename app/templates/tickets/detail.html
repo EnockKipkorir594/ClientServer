@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block title %}{{ ticket.ticket_reference }} — IT Help Desk{% endblock %}
+{% block content %}
+<div class="mb-3">
+  <a href="{{ url_for('tickets.list_tickets') }}">&larr; Back to Tickets</a>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start">
+      <div>
+        <span class="badge bg-secondary mb-1">{{ ticket.ticket_reference }}</span>
+        <h1 class="h4">{{ ticket.title }}</h1>
+      </div>
+      <span class="badge bg-primary fs-6">{{ ticket.status }}</span>
+    </div>
+    <p class="mt-3">{{ ticket.description }}</p>
+    <hr>
+    <div class="row small text-muted">
+      <div class="col-md-3"><strong>Category:</strong> {{ ticket.category }}</div>
+      <div class="col-md-3"><strong>Priority:</strong> {{ ticket.priority }}</div>
+      <div class="col-md-3"><strong>Requester:</strong> {{ ticket.requester.full_name }}</div>
+      <div class="col-md-3"><strong>Assigned To:</strong> {{ ticket.technician.full_name if ticket.technician else "Unassigned" }}</div>
+    </div>
+    {% if ticket.resolution %}
+      <div class="alert alert-info mt-3 mb-0">
+        <strong>Recorded Resolution:</strong> {{ ticket.resolution }}
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+{% if user.role == "TECHNICIAN" and not ticket.assigned_to and ticket.status in ("OPEN", "REOPENED") %}
+  <form class="mb-3" method="post" action="{{ url_for('tickets.claim_ticket_post', ticket_id=ticket.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-success" type="submit">Claim Ticket</button>
+  </form>
+{% endif %}
+
+{% if user.role == "TECHNICIAN" and ticket.assigned_to == user.id %}
+  <div class="card mb-4">
+    <div class="card-header">Technician Actions</div>
+    <div class="card-body">
+      <form class="row g-3" method="post" action="{{ url_for('tickets.update_status_post', ticket_id=ticket.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-md-4">
+          <label class="form-label" for="status">Next Status</label>
+          <select class="form-select" id="status" name="status">
+            <option value="IN_PROGRESS">IN_PROGRESS</option>
+            <option value="RESOLVED">RESOLVED</option>
+          </select>
+        </div>
+        <div class="col-md-8">
+          <label class="form-label" for="resolution">Resolution Details (required for RESOLVED)</label>
+          <input class="form-control" id="resolution" name="resolution" type="text" value="{{ ticket.resolution or '' }}">
+        </div>
+        <div class="col-12">
+          <button class="btn btn-primary" type="submit">Update Status</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{% endif %}
+
+{% if user.role == "USER" and ticket.created_by == user.id and ticket.status == "RESOLVED" %}
+  <div class="card mb-4">
+    <div class="card-header">Confirm or Reject Resolution</div>
+    <div class="card-body">
+      <form method="post" action="{{ url_for('tickets.resolve_decision_post', ticket_id=ticket.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="mb-3">
+          <label class="form-label" for="explanation">Notes / Reason (required if rejecting)</label>
+          <input class="form-control" id="explanation" name="explanation" type="text">
+        </div>
+        <button class="btn btn-success me-2" name="action" value="confirm" type="submit">Confirm &amp; Close</button>
+        <button class="btn btn-warning" name="action" value="reject" type="submit">Reject &amp; Reopen</button>
+      </form>
+    </div>
+  </div>
+{% endif %}
+
+{% if user.role == "ADMIN" %}
+  <div class="card mb-4">
+    <div class="card-header">Admin Assignment &amp; Override</div>
+    <div class="card-body">
+      <form class="row g-2 mb-3" method="post" action="{{ url_for('tickets.assign_ticket_post', ticket_id=ticket.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-md-5">
+          <select class="form-select" name="technician_id" required>
+            <option value="">Select Technician</option>
+            {% for tech in technicians %}
+              <option value="{{ tech.id }}" {{ 'selected' if ticket.assigned_to == tech.id else '' }}>{{ tech.full_name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-5">
+          <input class="form-control" name="explanation" type="text" placeholder="Assignment note (optional)">
+        </div>
+        <div class="col-md-2 d-grid">
+          <button class="btn btn-dark" type="submit">Assign</button>
+        </div>
+      </form>
+
+      {% if ticket.status != "CLOSED" %}
+        <form class="row g-2" method="post" action="{{ url_for('tickets.update_status_post', ticket_id=ticket.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="status" value="CLOSED">
+          <div class="col-md-9">
+            <input class="form-control" name="explanation" type="text" placeholder="Required explanation for admin closure override" required>
+          </div>
+          <div class="col-md-3 d-grid">
+            <button class="btn btn-outline-danger" type="submit">Admin Close Override</button>
+          </div>
+        </form>
+      {% endif %}
+    </div>
+  </div>
+{% endif %}
+
+<div class="card mb-4">
+  <div class="card-header">Comments</div>
+  <div class="card-body">
+    {% for c in ticket.comments %}
+      <div class="border-bottom pb-2 mb-2">
+        <div class="small text-muted">
+          <strong>{{ c.author.full_name }}</strong> ({{ c.author.role }}) &middot; {{ c.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+        </div>
+        <div>{{ c.comment }}</div>
+      </div>
+    {% else %}
+      <p class="text-muted mb-2">No comments yet.</p>
+    {% endfor %}
+
+    {% if can_comment %}
+      <form method="post" action="{{ url_for('tickets.add_comment_post', ticket_id=ticket.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="mb-2">
+          <textarea class="form-control" name="comment" rows="2" placeholder="Write a comment..." required></textarea>
+        </div>
+        <button class="btn btn-sm btn-primary" type="submit">Post Comment</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">Ticket History</div>
+  <div class="card-body">
+    <ul class="list-group list-group-flush">
+      {% for h in ticket.history %}
+        <li class="list-group-item small">
+          <strong>{{ h.event_type }}</strong> by {{ h.actor.full_name }}
+          {% if h.old_value or h.new_value %}
+            ({{ h.old_value or "None" }} &rarr; {{ h.new_value or "None" }})
+          {% endif %}
+          &middot; {{ h.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+          {% if h.explanation %}
+            <div class="text-muted">Note: {{ h.explanation }}</div>
+          {% endif %}
+        </li>
+      {% else %}
+        <li class="list-group-item text-muted small">No history entries recorded.</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+{% endblock %}

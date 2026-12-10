@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}New Ticket — IT Help Desk{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-8">
+    <div class="card shadow-sm">
+      <div class="card-body p-4">
+        <h2 class="h4 mb-3">Submit Support Ticket</h2>
+        <form method="post" action="{{ url_for('tickets.create_ticket_post') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="mb-3">
+            <label class="form-label" for="title">Title</label>
+            <input class="form-control" id="title" name="title" type="text" required>
+          </div>
+          <div class="row">
+            <div class="col-md-6 mb-3">
+              <label class="form-label" for="category">Category</label>
+              <select class="form-select" id="category" name="category" required>
+                {% for cat in categories %}
+                  <option value="{{ cat }}">{{ cat }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-md-6 mb-3">
+              <label class="form-label" for="priority">Priority</label>
+              <select class="form-select" id="priority" name="priority" required>
+                {% for prio in priorities %}
+                  <option value="{{ prio }}" {{ 'selected' if prio == 'MEDIUM' else '' }}>{{ prio }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="description">Description</label>
+            <textarea class="form-control" id="description" name="description" rows="4" required></textarea>
+          </div>
+          <button class="btn btn-primary" type="submit">Submit Ticket</button>
+          <a class="btn btn-outline-secondary ms-2" href="{{ url_for('tickets.list_tickets') }}">Cancel</a>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

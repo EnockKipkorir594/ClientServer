@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Register — IT Help Desk{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-6">
+    <div class="card shadow-sm">
+      <div class="card-body p-4">
+        <h2 class="h4 mb-3">Create Requester Account</h2>
+        <form method="post" action="{{ url_for('auth.register_post') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="mb-3">
+            <label class="form-label" for="full_name">Full Name</label>
+            <input class="form-control" id="full_name" name="full_name" type="text" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="email">Email</label>
+            <input class="form-control" id="email" name="email" type="email" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="password">Password</label>
+            <input class="form-control" id="password" name="password" type="password" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="confirm_password">Confirm Password</label>
+            <input class="form-control" id="confirm_password" name="confirm_password" type="password" required>
+          </div>
+          <button class="btn btn-primary w-100" type="submit">Register</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
