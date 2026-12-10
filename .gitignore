@@ -1,15 +1,4 @@
-<<<<<<< HEAD
-.venv/
-venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.env
-*.db
-*.sqlite
-*.sqlite3
-instance/
-=======
+
 # Python
 __pycache__/
 *.py[cod]
@@ -40,4 +29,4 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
->>>>>>> a24aead (feat: project setup and application factory wiring.)
+
