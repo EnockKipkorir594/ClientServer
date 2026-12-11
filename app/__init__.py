@@ -9,6 +9,7 @@ from app.config import (
     TestingConfig,
 )
 from app.extensions import db, migrate, csrf
+from app.models import User, ServerSession
 from app.auth.routes import auth_bp
 
 CONFIGURATIONS = {
