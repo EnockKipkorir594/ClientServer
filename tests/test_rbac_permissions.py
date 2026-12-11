@@ -1,5 +1,3 @@
-import importlib.util
-from pathlib import Path
 from types import SimpleNamespace
 
 from werkzeug.security import generate_password_hash
@@ -7,6 +5,7 @@ from werkzeug.security import generate_password_hash
 from app.auth.services import create_server_session, register_requester
 from app.extensions import db
 from app.models import User
+from app.models.ticket import Ticket
 from app.services.permissions import (
     ROLE_ADMIN,
     ROLE_TECHNICIAN,
@@ -18,17 +17,6 @@ from app.services.permissions import (
     is_technician,
     roles_required,
 )
-
-
-def _load_legacy_ticket_model():
-    models_file = Path(__file__).resolve().parent.parent / "app" / "models.py"
-    spec = importlib.util.spec_from_file_location("app_legacy_models", models_file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Ticket
-
-
-Ticket = _load_legacy_ticket_model()
 
 
 def _create_user(email, role=ROLE_USER, is_active=True, full_name="Test User"):
