@@ -1,5 +1,4 @@
 
-
 import os
 
 from flask import Flask
@@ -9,8 +8,8 @@ from app.config import (
     ProductionConfig,
     TestingConfig,
 )
-from app.extensions import db, migrate, login_manager, csrf
-
+from app.extensions import db, migrate, csrf
+from app.auth.routes import auth_bp
 
 CONFIGURATIONS = {
     "development": DevelopmentConfig,
@@ -24,14 +23,24 @@ def create_app(config_name=None):
 
     app = Flask(__name__, instance_relative_config=True)
 
-    config_name = config_name or os.environ.get(
-        "FLASK_CONFIG", "development"
-    )
+    if config_name is None:
+        config_name = os.environ.get("FLASK_CONFIG", "development")
 
-    if config_name not in CONFIGURATIONS:
-        raise ValueError(f"Unknown configuration: {config_name}")
+    if isinstance(config_name, str):
+        if config_name not in CONFIGURATIONS:
+            raise ValueError(f"Unknown configuration: {config_name}")
 
-    app.config.from_object(CONFIGURATIONS[config_name])
+        config_class = CONFIGURATIONS[config_name]
+
+    elif isinstance(config_name, type):
+        config_class = config_name
+
+    else:
+        raise TypeError(
+            "config_name must be a configuration name or class."
+        )
+
+    app.config.from_object(config_class)
 
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError(
@@ -42,19 +51,16 @@ def create_app(config_name=None):
 
     db.init_app(app)
     migrate.init_app(app, db)
-    login_manager.init_app(app)
     csrf.init_app(app)
 
-    login_manager.login_view = "auth.login"
-
+    app.register_blueprint(auth_bp)
 
     @app.get("/health")
     def health_check():
-    	return {
-           "status": "ok",
-           "application": "IT Help Desk"
-    	}, 200
+        return {
+            "status": "ok",
+            "application": "IT Help Desk",
+        }, 200
 
-
-    return app	
+    return app
 

@@ -1,7 +1,6 @@
 from datetime import datetime, timezone
-from flask_sqlalchemy import SQLAlchemy
 
-db = SQLAlchemy()
+from app.extensions import db
 
 ROLES = ("USER", "TECHNICIAN", "ADMIN")
 

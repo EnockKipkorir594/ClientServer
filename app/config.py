@@ -23,6 +23,13 @@ class Config:
 
     WTF_CSRF_ENABLED = True
 
+    # Server-side authentication session settings
+    SESSION_IDLE_TIMEOUT_SECONDS = 30 * 60
+
+    # Login throttling settings
+    LOGIN_MAX_FAILED_ATTEMPTS = 5
+    LOGIN_THROTTLE_SECONDS = 15 * 60
+
 
 class DevelopmentConfig(Config):
     """Configuration for local development."""
