@@ -1,35 +1,11 @@
-from functools import wraps
-from flask import Blueprint, flash, g, redirect, render_template, request, session, url_for
+from flask import Blueprint, flash, redirect, render_template, request, session, url_for
+
 from app.services.auth_service import authenticate_user, register_requester
+from app.services.permissions import login_required, roles_required
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/auth")
 
-
-def login_required(view_func):
-    @wraps(view_func)
-    def wrapped(*args, **kwargs):
-        if not session.get("user_id"):
-            flash("Please log in to continue.", "warning")
-            return redirect(url_for("auth.login", next=request.path))
-        return view_func(*args, **kwargs)
-
-    return wrapped
-
-
-def roles_required(*allowed_roles):
-    def decorator(view_func):
-        @wraps(view_func)
-        @login_required
-        def wrapped(*args, **kwargs):
-            user = getattr(g, "current_user", None)
-            if not user or not user.is_active or user.role not in allowed_roles:
-                flash("You are not authorized to access this resource.", "error")
-                return redirect(url_for("main.dashboard"))
-            return view_func(*args, **kwargs)
-
-        return wrapped
-
-    return decorator
+__all__ = ["auth_bp", "login_required", "roles_required"]
 
 
 @auth_bp.get("/register")

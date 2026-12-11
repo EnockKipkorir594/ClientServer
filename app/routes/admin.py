@@ -1,13 +1,14 @@
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
-from app.models import ROLES, Ticket, User
-from app.routes.auth import roles_required
+
+from app.models import ROLES, Ticket
 from app.services.admin_service import list_all_users, update_user_role, update_user_status
+from app.services.permissions import ROLE_ADMIN, roles_required
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 
 
 @admin_bp.get("/users")
-@roles_required("ADMIN")
+@roles_required(ROLE_ADMIN)
 def users_list():
     users = list_all_users()
     stats = {
@@ -26,7 +27,7 @@ def users_list():
 
 
 @admin_bp.post("/users/<int:user_id>/role")
-@roles_required("ADMIN")
+@roles_required(ROLE_ADMIN)
 def update_role_post(user_id: int):
     target, error, _ = update_user_role(
         admin=g.current_user,
@@ -41,7 +42,7 @@ def update_role_post(user_id: int):
 
 
 @admin_bp.post("/users/<int:user_id>/status")
-@roles_required("ADMIN")
+@roles_required(ROLE_ADMIN)
 def update_status_post(user_id: int):
     raw_active = request.form.get("is_active", "").strip().lower()
     desired_active = raw_active in ("1", "true", "active", "yes")
