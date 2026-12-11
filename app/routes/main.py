@@ -1,5 +1,6 @@
 from flask import Blueprint, g, render_template
-from app.routes.auth import login_required
+
+from app.services.permissions import login_required
 
 main_bp = Blueprint("main", __name__)
 

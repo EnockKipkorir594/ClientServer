@@ -1,6 +1,6 @@
 from functools import wraps
 
-from flask import abort, flash, g, jsonify, redirect, request, url_for
+from flask import flash, g, jsonify, redirect, request, url_for
 
 ROLE_USER = "USER"
 ROLE_TECHNICIAN = "TECHNICIAN"
@@ -38,6 +38,18 @@ def is_requester(user):
     return has_role(user, ROLE_USER)
 
 
+def _get_ticket_owner_id(ticket):
+    if hasattr(ticket, "created_by"):
+        return getattr(ticket, "created_by", None)
+    return getattr(ticket, "requester_id", None)
+
+
+def _get_ticket_assignee_id(ticket):
+    if hasattr(ticket, "assigned_to"):
+        return getattr(ticket, "assigned_to", None)
+    return getattr(ticket, "assigned_to_id", None)
+
+
 def can_view_ticket(user, ticket, *, retained_technician_ids=None):
     """Determine server-side read access for a ticket based on role and assignment."""
 
@@ -49,10 +61,10 @@ def can_view_ticket(user, ticket, *, retained_technician_ids=None):
         return True
 
     if current.role == ROLE_USER:
-        return getattr(ticket, "requester_id", None) == current.id
+        return _get_ticket_owner_id(ticket) == current.id
 
     if current.role == ROLE_TECHNICIAN:
-        assignee_id = getattr(ticket, "assigned_to_id", None)
+        assignee_id = _get_ticket_assignee_id(ticket)
         if assignee_id is None or assignee_id == current.id:
             return True
         retained_ids = set(retained_technician_ids or ())
@@ -69,37 +81,46 @@ def can_manage_categories(user):
     return is_admin(user)
 
 
-def _unauthorized_response(message="You are not authorized to perform this action."):
-    wants_json = (
+def _wants_json_response():
+    return (
         request.path.startswith("/api/")
         or request.accept_mimetypes.best_match(["application/json", "text/html"])
         == "application/json"
     )
-    if wants_json:
+
+
+def _unauthorized_response(message="You are not authorized to access this resource."):
+    if _wants_json_response():
         return jsonify({"error": message}), 403
     flash(message, "error")
-    return redirect(url_for("auth.login")), 403
+    if "main.dashboard" in current_app_endpoint_map():
+        return redirect(url_for("main.dashboard"))
+    return redirect(url_for("auth.login"))
 
 
-def login_required_session(view_func):
-    """Require a valid, active server-side session user on the request."""
+def current_app_endpoint_map():
+    from flask import current_app
+
+    return current_app.view_functions
+
+
+def login_required(view_func):
+    """Require a valid, active authenticated user on the request."""
 
     @wraps(view_func)
     def wrapped(*args, **kwargs):
         user = get_current_user()
         if user is None:
-            wants_json = (
-                request.path.startswith("/api/")
-                or request.accept_mimetypes.best_match(["application/json", "text/html"])
-                == "application/json"
-            )
-            if wants_json:
+            if _wants_json_response():
                 return jsonify({"error": "Authentication required."}), 401
             flash("Please log in to continue.", "warning")
-            return redirect(url_for("auth.login", next=request.full_path))
+            return redirect(url_for("auth.login", next=request.path))
         return view_func(*args, **kwargs)
 
     return wrapped
+
+
+login_required_session = login_required
 
 
 def roles_required(*allowed_roles):
@@ -107,7 +128,7 @@ def roles_required(*allowed_roles):
 
     def decorator(view_func):
         @wraps(view_func)
-        @login_required_session
+        @login_required
         def wrapped(*args, **kwargs):
             user = get_current_user()
             if not has_role(user, *allowed_roles):
@@ -124,7 +145,7 @@ def require_permission(predicate, message="You are not authorized to perform thi
 
     def decorator(view_func):
         @wraps(view_func)
-        @login_required_session
+        @login_required
         def wrapped(*args, **kwargs):
             user = get_current_user()
             if not predicate(user):
