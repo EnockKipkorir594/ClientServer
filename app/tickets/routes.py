@@ -11,9 +11,12 @@ from app.services.permissions import (
     roles_required,
 )
 from app.services.status_workflows import (
+    archive_ticket,
     assign_ticket,
     claim_ticket,
     process_resolution_decision,
+    reopen_closed_ticket,
+    restore_ticket,
     update_ticket_status,
 )
 from app.tickets.forms import CATEGORIES, PRIORITIES, STATUSES
@@ -25,9 +28,13 @@ tickets_bp = Blueprint("tickets", __name__, url_prefix="/tickets")
 def _can_comment(user: User, ticket: Ticket) -> bool:
     if not user or not getattr(user, "is_active", False):
         return False
-    if ticket.status == "CLOSED":
+    if ticket.status == "CLOSED" or getattr(ticket, "is_archived", False):
         return False
-    return can_view_ticket(user, ticket)
+    if not can_view_ticket(user, ticket):
+        return False
+    if user.role == ROLE_TECHNICIAN:
+        return ticket.assigned_to == user.id
+    return True
 
 
 def _visible_comments_for(user: User, ticket: Ticket):
@@ -39,6 +46,9 @@ def _visible_comments_for(user: User, ticket: Ticket):
 @tickets_bp.get("")
 @login_required
 def list_tickets():
+    include_archived = (
+        g.current_user.role == ROLE_ADMIN and request.args.get("archived") == "1"
+    )
     tickets = list_tickets_for_actor(
         actor=g.current_user,
         status=request.args.get("status"),
@@ -46,6 +56,7 @@ def list_tickets():
         category=request.args.get("category"),
         query_text=request.args.get("q"),
         only_unassigned=request.args.get("unassigned") == "1",
+        include_archived=include_archived,
     )
     technicians = (
         User.query.filter_by(role="TECHNICIAN", is_active=True)
@@ -62,6 +73,7 @@ def list_tickets():
         statuses=STATUSES,
         technicians=technicians,
         user=g.current_user,
+        include_archived=include_archived,
     )
 
 
@@ -179,6 +191,36 @@ def assign_ticket_post(ticket_id: int):
         technician_id=tech_id,
         explanation=explanation,
     )
+    flash(message, "success" if ok else "error")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.post("/<int:ticket_id>/reopen")
+@roles_required(ROLE_ADMIN)
+def reopen_ticket_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    reason = request.form.get("reason") or request.form.get("explanation") or ""
+    ok, message = reopen_closed_ticket(ticket=ticket, admin=g.current_user, reason=reason)
+    flash(message, "success" if ok else "error")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.post("/<int:ticket_id>/archive")
+@roles_required(ROLE_ADMIN)
+def archive_ticket_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    reason = request.form.get("reason") or request.form.get("explanation") or ""
+    ok, message = archive_ticket(ticket=ticket, admin=g.current_user, reason=reason)
+    flash(message, "success" if ok else "error")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.post("/<int:ticket_id>/restore")
+@roles_required(ROLE_ADMIN)
+def restore_ticket_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    reason = request.form.get("reason") or request.form.get("explanation") or ""
+    ok, message = restore_ticket(ticket=ticket, admin=g.current_user, reason=reason)
     flash(message, "success" if ok else "error")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 

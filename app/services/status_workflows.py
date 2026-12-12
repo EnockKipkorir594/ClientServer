@@ -7,6 +7,7 @@ from app.models import (
     Notification,
     Resolution,
     ResolutionResponse,
+    StatusHistory,
     Ticket,
     TicketHistory,
     User,
@@ -38,6 +39,24 @@ def _record_history(
     return entry
 
 
+def _record_status_history(
+    ticket: Ticket,
+    actor: User,
+    from_status: str | None,
+    to_status: str,
+    reason: str | None = None,
+) -> StatusHistory:
+    entry = StatusHistory(
+        ticket_id=ticket.id,
+        changed_by=actor.id,
+        from_status=from_status,
+        to_status=to_status,
+        reason=reason,
+    )
+    db.session.add(entry)
+    return entry
+
+
 def _notify(user_id: int | None, ticket_id: int | None, message: str) -> None:
     if user_id:
         db.session.add(
@@ -53,11 +72,13 @@ def claim_ticket(ticket: Ticket, technician: User) -> tuple[bool, str]:
         Ticket.query.filter(
             Ticket.id == ticket.id,
             Ticket.assigned_to.is_(None),
-            Ticket.status.in_(("OPEN", "REOPENED")),
+            Ticket.status == "OPEN",
+            Ticket.is_archived.is_(False),
         )
         .update(
             {
                 Ticket.assigned_to: technician.id,
+                Ticket.status: "IN_PROGRESS",
                 Ticket.updated_at: _now_utc(),
             },
             synchronize_session=False,
@@ -78,6 +99,13 @@ def claim_ticket(ticket: Ticket, technician: User) -> tuple[bool, str]:
             reason=f"Claimed by {technician.full_name}",
         )
     )
+    _record_status_history(
+        ticket=ticket,
+        actor=technician,
+        from_status="OPEN",
+        to_status="IN_PROGRESS",
+        reason=f"Claimed by {technician.full_name}",
+    )
     _record_history(
         ticket=ticket,
         actor=technician,
@@ -86,13 +114,21 @@ def claim_ticket(ticket: Ticket, technician: User) -> tuple[bool, str]:
         new_value=f"TECHNICIAN:{technician.id}",
         explanation=f"Claimed by {technician.full_name}",
     )
+    _record_history(
+        ticket=ticket,
+        actor=technician,
+        event_type="STATUS_CHANGE",
+        old_value="OPEN",
+        new_value="IN_PROGRESS",
+        explanation=f"Claimed by {technician.full_name}",
+    )
     db.session.add(
         AuditLog(
             actor_id=technician.id,
             action="TICKET_CLAIMED",
             target_type="Ticket",
             target_id=ticket.id,
-            details=f"Assigned to technician {technician.id}",
+            details=f"Assigned to technician {technician.id}; status OPEN -> IN_PROGRESS",
         )
     )
     _notify(
@@ -112,6 +148,8 @@ def assign_ticket(
 ) -> tuple[bool, str]:
     if admin.role != ROLE_ADMIN or not admin.is_active:
         return False, "Only active administrators can assign tickets."
+    if ticket.is_archived:
+        return False, "Archived tickets cannot be assigned."
 
     tech = db.session.get(User, technician_id) if technician_id else None
     if not tech or tech.role != ROLE_TECHNICIAN or not tech.is_active:
@@ -150,6 +188,13 @@ def assign_ticket(
         explanation=cleaned_reason or f"Assigned to {tech.full_name}",
     )
     if ticket.status != old_status:
+        _record_status_history(
+            ticket=ticket,
+            actor=admin,
+            from_status=old_status,
+            to_status=ticket.status,
+            reason=cleaned_reason or "Started automatically upon assignment",
+        )
         _record_history(
             ticket=ticket,
             actor=admin,
@@ -177,6 +222,162 @@ def assign_ticket(
     return True, "Ticket assignment updated."
 
 
+def reopen_closed_ticket(
+    ticket: Ticket,
+    admin: User,
+    reason: str = "",
+) -> tuple[bool, str]:
+    if admin.role != ROLE_ADMIN or not admin.is_active:
+        return False, "Only active administrators can reopen closed tickets."
+    if ticket.status != "CLOSED":
+        return False, "Only CLOSED tickets can be reopened by an administrator."
+    if ticket.is_archived:
+        return False, "Restore the ticket from archive before reopening."
+
+    cleaned_reason = (reason or "").strip()
+    if not cleaned_reason:
+        return False, "A reason is required to reopen a closed ticket."
+
+    prev_tech_id = ticket.assigned_to
+    ticket.status = "OPEN"
+    ticket.closed_at = None
+    ticket.assigned_to = None
+
+    if prev_tech_id is not None:
+        db.session.add(
+            AssignmentHistory(
+                ticket_id=ticket.id,
+                changed_by=admin.id,
+                from_technician_id=prev_tech_id,
+                to_technician_id=None,
+                action_type="UNASSIGNED_ON_REOPEN",
+                reason=cleaned_reason,
+            )
+        )
+        _record_history(
+            ticket=ticket,
+            actor=admin,
+            event_type="ASSIGNED",
+            old_value=f"TECHNICIAN:{prev_tech_id}",
+            new_value="UNASSIGNED",
+            explanation=cleaned_reason,
+        )
+
+    _record_status_history(
+        ticket=ticket,
+        actor=admin,
+        from_status="CLOSED",
+        to_status="OPEN",
+        reason=cleaned_reason,
+    )
+    _record_history(
+        ticket=ticket,
+        actor=admin,
+        event_type="REOPENED",
+        old_value="CLOSED",
+        new_value="OPEN",
+        explanation=cleaned_reason,
+    )
+    db.session.add(
+        AuditLog(
+            actor_id=admin.id,
+            action="TICKET_REOPENED",
+            target_type="Ticket",
+            target_id=ticket.id,
+            details=cleaned_reason,
+        )
+    )
+    _notify(
+        ticket.created_by,
+        ticket.id,
+        f"Ticket {ticket.ticket_reference} was reopened by an administrator.",
+    )
+    if prev_tech_id:
+        _notify(
+            prev_tech_id,
+            ticket.id,
+            f"Ticket {ticket.ticket_reference} was reopened and unassigned.",
+        )
+    db.session.commit()
+    return True, "Closed ticket reopened to OPEN."
+
+
+def archive_ticket(
+    ticket: Ticket,
+    admin: User,
+    reason: str = "",
+) -> tuple[bool, str]:
+    if admin.role != ROLE_ADMIN or not admin.is_active:
+        return False, "Only active administrators can archive tickets."
+    if ticket.status != "CLOSED":
+        return False, "Only CLOSED tickets can be archived."
+    if ticket.is_archived:
+        return False, "Ticket is already archived."
+
+    cleaned_reason = (reason or "").strip() or "Archived by administrator"
+    ticket.is_archived = True
+    ticket.archived_at = _now_utc()
+    ticket.archived_by = admin.id
+    ticket.archive_reason = cleaned_reason
+
+    _record_history(
+        ticket=ticket,
+        actor=admin,
+        event_type="ARCHIVED",
+        old_value="ACTIVE",
+        new_value="ARCHIVED",
+        explanation=cleaned_reason,
+    )
+    db.session.add(
+        AuditLog(
+            actor_id=admin.id,
+            action="TICKET_ARCHIVED",
+            target_type="Ticket",
+            target_id=ticket.id,
+            details=cleaned_reason,
+        )
+    )
+    db.session.commit()
+    return True, "Ticket archived."
+
+
+def restore_ticket(
+    ticket: Ticket,
+    admin: User,
+    reason: str = "",
+) -> tuple[bool, str]:
+    if admin.role != ROLE_ADMIN or not admin.is_active:
+        return False, "Only active administrators can restore archived tickets."
+    if not ticket.is_archived:
+        return False, "Ticket is not archived."
+
+    cleaned_reason = (reason or "").strip() or "Restored from archive by administrator"
+    ticket.is_archived = False
+    ticket.archived_at = None
+    ticket.archived_by = None
+    ticket.archive_reason = None
+
+    _record_history(
+        ticket=ticket,
+        actor=admin,
+        event_type="RESTORED",
+        old_value="ARCHIVED",
+        new_value="ACTIVE",
+        explanation=cleaned_reason,
+    )
+    db.session.add(
+        AuditLog(
+            actor_id=admin.id,
+            action="TICKET_RESTORED",
+            target_type="Ticket",
+            target_id=ticket.id,
+            details=cleaned_reason,
+        )
+    )
+    db.session.commit()
+    return True, "Ticket restored from archive."
+
+
 def update_ticket_status(
     ticket: Ticket,
     actor: User,
@@ -189,11 +390,21 @@ def update_ticket_status(
     cleaned_resolution = (resolution or "").strip()
     old_status = ticket.status
 
+    if ticket.is_archived:
+        return False, "Archived tickets cannot change status."
+
     if target == "CLOSED" and actor.role == ROLE_ADMIN and actor.is_active:
         if not cleaned_explanation:
             return False, "Explanation is required for administrative closure."
         ticket.status = "CLOSED"
         ticket.closed_at = _now_utc()
+        _record_status_history(
+            ticket=ticket,
+            actor=actor,
+            from_status=old_status,
+            to_status="CLOSED",
+            reason=cleaned_explanation,
+        )
         _record_history(
             ticket=ticket,
             actor=actor,
@@ -219,13 +430,13 @@ def update_ticket_status(
         return False, "Only the assigned technician can update work status."
 
     if target == "IN_PROGRESS":
-        if old_status not in ("OPEN", "REOPENED", "IN_PROGRESS"):
+        if old_status not in ("OPEN", "IN_PROGRESS"):
             return False, f"Cannot move ticket from {old_status} to IN_PROGRESS."
         ticket.status = "IN_PROGRESS"
         event_type = "STATUS_CHANGE"
         detail = cleaned_explanation or None
     elif target == "RESOLVED":
-        if old_status not in ("OPEN", "IN_PROGRESS", "REOPENED"):
+        if old_status not in ("OPEN", "IN_PROGRESS"):
             return False, f"Cannot resolve ticket from {old_status}."
         if not cleaned_resolution:
             return False, "Resolution details are required before marking RESOLVED."
@@ -244,6 +455,13 @@ def update_ticket_status(
     else:
         return False, "Unsupported status transition."
 
+    _record_status_history(
+        ticket=ticket,
+        actor=actor,
+        from_status=old_status,
+        to_status=ticket.status,
+        reason=detail,
+    )
     _record_history(
         ticket=ticket,
         actor=actor,
@@ -278,7 +496,7 @@ def process_resolution_decision(
 ) -> tuple[bool, str]:
     if requester.role != ROLE_USER or not requester.is_active:
         return False, "Only active requesters can submit resolution decisions."
-    if ticket.created_by != requester.id or ticket.status != "RESOLVED":
+    if ticket.created_by != requester.id or ticket.status != "RESOLVED" or ticket.is_archived:
         return False, "Resolution decision is not permitted on this ticket."
 
     latest_res = (
@@ -298,6 +516,13 @@ def process_resolution_decision(
         ticket.closed_at = _now_utc()
         event_type = "RESOLUTION_CONFIRMED"
         new_val = "CLOSED"
+        _record_status_history(
+            ticket=ticket,
+            actor=requester,
+            from_status="RESOLVED",
+            to_status="CLOSED",
+            reason=cleaned_explanation or "Resolution confirmed by requester",
+        )
         _record_history(
             ticket=ticket,
             actor=requester,
@@ -335,6 +560,13 @@ def process_resolution_decision(
                 explanation=cleaned_explanation,
             )
 
+        _record_status_history(
+            ticket=ticket,
+            actor=requester,
+            from_status="RESOLVED",
+            to_status="OPEN",
+            reason=cleaned_explanation,
+        )
         _record_history(
             ticket=ticket,
             actor=requester,

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import re
 import subprocess
 import sys
@@ -269,15 +271,93 @@ def test_alembic_upgrade_head_on_fresh_sqlite(tmp_path):
         "with app.app_context():\n"
         "    upgrade()\n"
     )
+    repo_root = str(Path(__file__).resolve().parents[1])
     env = dict(__import__("os").environ)
     env["SECRET_KEY"] = "test-secret-key"
-    env["PYTHONPATH"] = "/home/alli-jnr/Desktop/ClientServer"
+    env["PYTHONPATH"] = repo_root
     env["TEST_DB_URI"] = f"sqlite:///{db_path}"
     proc = subprocess.run(
         [sys.executable, str(script_path)],
-        cwd="/home/alli-jnr/Desktop/ClientServer",
+        cwd=repo_root,
         env=env,
         capture_output=True,
         text=True,
     )
     assert proc.returncode == 0, f"alembic upgrade failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"
+
+
+def test_claim_sets_in_progress_and_unassigned_tech_cannot_comment(app):
+    with app.app_context():
+        requester = _make_user("req.claim@example.com", ROLE_USER, True, "Req Claim")
+        tech1 = _make_user("tech1.claim@example.com", ROLE_TECHNICIAN, True, "Tech One")
+        tech2 = _make_user("tech2.claim@example.com", ROLE_TECHNICIAN, True, "Tech Two")
+        req_id = requester.id
+        tech2_id = tech2.id
+
+        ticket, _ = create_ticket_submission(
+            requester=requester,
+            title="Wi-Fi captive portal timeout",
+            description="Guest and corporate SSIDs time out during certificate validation.",
+            category="Network and Connectivity",
+        )
+        ok_claim, _ = claim_ticket(ticket, tech1)
+        assert ok_claim is True
+        assert ticket.status == "IN_PROGRESS"
+        assert ticket.assigned_to == tech1.id
+        ticket_id = ticket.id
+
+    tech2_client = _login_client(app, tech2_id)
+    resp = tech2_client.post(
+        f"/tickets/{ticket_id}/comments",
+        data={"comment": "Unassigned tech comment should fail"},
+        follow_redirects=True,
+    )
+    assert "You are not authorized to comment on this ticket." in resp.get_data(as_text=True)
+
+    with app.app_context():
+        assert Comment.query.filter_by(ticket_id=ticket_id).count() == 0
+        assert req_id is not None
+
+
+def test_admin_reopen_archive_and_restore_workflow(app):
+    with app.app_context():
+        requester = _make_user("req.arch@example.com", ROLE_USER, True, "Req Arch")
+        tech = _make_user("tech.arch@example.com", ROLE_TECHNICIAN, True, "Tech Arch")
+        admin = _make_user("admin.arch@example.com", ROLE_ADMIN, True, "Admin Arch")
+
+        ticket, _ = create_ticket_submission(
+            requester=requester,
+            title="Laptop dock firmware issue",
+            description="External monitors disconnect after waking laptop from sleep.",
+            category="Hardware",
+        )
+        claim_ticket(ticket, tech)
+        update_ticket_status(ticket, tech, "RESOLVED", resolution="Updated dock firmware.")
+        process_resolution_decision(ticket, requester, "confirm", explanation="Fixed.")
+        assert ticket.status == "CLOSED"
+
+        from app.services.status_workflows import archive_ticket, reopen_closed_ticket, restore_ticket
+
+        ok_reopen_no_reason, _ = reopen_closed_ticket(ticket, admin, reason="")
+        assert ok_reopen_no_reason is False
+
+        ok_reopen, _ = reopen_closed_ticket(ticket, admin, reason="Issue recurred after sleep")
+        assert ok_reopen is True
+        assert ticket.status == "OPEN"
+        assert ticket.assigned_to is None
+        assert ticket.closed_at is None
+
+        update_ticket_status(ticket, admin, "CLOSED", explanation="Closed by admin")
+        ok_arch, _ = archive_ticket(ticket, admin, reason="Completed and archived")
+        assert ok_arch is True
+        assert ticket.is_archived is True
+
+        active_tickets = list_tickets_for_actor(admin, include_archived=False)
+        assert all(t.id != ticket.id for t in active_tickets)
+
+        archived_tickets = list_tickets_for_actor(admin, include_archived=True)
+        assert any(t.id == ticket.id for t in archived_tickets)
+
+        ok_rest, _ = restore_ticket(ticket, admin, reason="Restored for audit")
+        assert ok_rest is True
+        assert ticket.is_archived is False
