@@ -1,0 +1,218 @@
+from app.auth.services import create_server_session
+from app.models import Comment, Ticket, TicketHistory, User, db
+from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN
+from tests.conftest import post_form, register_user
+
+
+def _assert_ok(resp, label: str):
+    assert resp.status_code == 200, (
+        f"{label} returned {resp.status_code}: {resp.get_data(as_text=True)[:400]}"
+    )
+
+
+def _login_client(app, email: str):
+    client = app.test_client()
+    with app.app_context():
+        user = User.query.filter_by(email=email).first()
+        assert user is not None, f"User {email} not found"
+        token = create_server_session(user)
+    with client.session_transaction() as sess:
+        sess["server_session_token"] = token
+    return client
+
+
+def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(app):
+    reg_client = app.test_client()
+    reg_resp = register_user(
+        reg_client,
+        "Requester One",
+        "req1@test.local",
+        "RequesterPass123!",
+    )
+    _assert_ok(reg_resp, "register requester")
+
+    requester_client = _login_client(app, "req1@test.local")
+
+    created = post_form(
+        requester_client,
+        "/tickets/new",
+        "/tickets",
+        {
+            "title": "VPN tunnel drops every hour",
+            "description": "Remote VPN disconnects after 60 minutes on work laptop.",
+            "category": "Network and Connectivity",
+            "priority": "HIGH",
+        },
+    )
+    _assert_ok(created, "create ticket")
+
+    with app.app_context():
+        ticket = Ticket.query.filter_by(title="VPN tunnel drops every hour").first()
+        assert ticket is not None
+        assert ticket.status == "OPEN"
+        assert ticket.assigned_to is None
+        ticket_id = ticket.id
+        tech1_id = User.query.filter_by(email="tech1@test.local").first().id
+
+    detail_url = f"/tickets/{ticket_id}"
+    tech_client = _login_client(app, "tech1@test.local")
+
+    claimed = post_form(tech_client, detail_url, f"/tickets/{ticket_id}/claim", {})
+    _assert_ok(claimed, "claim ticket")
+    with app.app_context():
+        assert db.session.get(Ticket, ticket_id).assigned_to == tech1_id
+
+    in_prog = post_form(
+        tech_client,
+        detail_url,
+        f"/tickets/{ticket_id}/status",
+        {"status": "IN_PROGRESS", "explanation": "Inspecting VPN gateway logs"},
+    )
+    _assert_ok(in_prog, "set IN_PROGRESS")
+    with app.app_context():
+        assert db.session.get(Ticket, ticket_id).status == "IN_PROGRESS"
+
+    resolved = post_form(
+        tech_client,
+        detail_url,
+        f"/tickets/{ticket_id}/status",
+        {
+            "status": "RESOLVED",
+            "resolution": "Updated dead-peer detection timeout on VPN profile.",
+        },
+    )
+    _assert_ok(resolved, "set RESOLVED")
+    with app.app_context():
+        ticket = db.session.get(Ticket, ticket_id)
+        assert ticket.status == "RESOLVED"
+        assert ticket.resolved_at is not None
+
+    rejected = post_form(
+        requester_client,
+        detail_url,
+        f"/tickets/{ticket_id}/resolution-decision",
+        {
+            "action": "reject",
+            "explanation": "Session still dropped after 60 minutes.",
+        },
+    )
+    _assert_ok(rejected, "reject resolution")
+    with app.app_context():
+        ticket = db.session.get(Ticket, ticket_id)
+        assert ticket.status == "OPEN"
+        assert ticket.assigned_to is None
+        assert ticket.closed_at is None
+
+    tech_client_2 = _login_client(app, "tech1@test.local")
+
+    re_claimed = post_form(tech_client_2, detail_url, f"/tickets/{ticket_id}/claim", {})
+    _assert_ok(re_claimed, "re-claim ticket")
+
+    re_resolved = post_form(
+        tech_client_2,
+        detail_url,
+        f"/tickets/{ticket_id}/status",
+        {
+            "status": "RESOLVED",
+            "resolution": "Replaced corrupted local VPN adapter driver.",
+        },
+    )
+    _assert_ok(re_resolved, "re-resolve ticket")
+
+    confirmed = post_form(
+        requester_client,
+        detail_url,
+        f"/tickets/{ticket_id}/resolution-decision",
+        {"action": "confirm", "explanation": "Verified stable for 2 hours."},
+    )
+    _assert_ok(confirmed, "confirm resolution")
+
+    with app.app_context():
+        ticket = db.session.get(Ticket, ticket_id)
+        assert ticket.status == "CLOSED"
+        assert ticket.closed_at is not None
+
+        events = [
+            h.event_type
+            for h in TicketHistory.query.filter_by(ticket_id=ticket_id)
+            .order_by(TicketHistory.id.asc())
+            .all()
+        ]
+        assert events == [
+            "CREATED",
+            "CLAIMED",
+            "STATUS_CHANGE",
+            "STATUS_CHANGE",
+            "ASSIGNED",
+            "RESOLUTION_REJECTED",
+            "CLAIMED",
+            "STATUS_CHANGE",
+            "RESOLUTION_CONFIRMED",
+        ]
+
+    blocked_comment = post_form(
+        requester_client,
+        detail_url,
+        f"/tickets/{ticket_id}/comments",
+        {"comment": "Should not be saved on closed ticket"},
+    )
+    _assert_ok(blocked_comment, "comment on closed ticket")
+    with app.app_context():
+        assert Comment.query.filter_by(ticket_id=ticket_id).count() == 0
+
+
+def test_admin_user_management_guards_and_updates(app):
+    reg_client = app.test_client()
+    reg_resp = register_user(
+        reg_client,
+        "Requester Two",
+        "req2@test.local",
+        "RequesterPass123!",
+    )
+    _assert_ok(reg_resp, "register requester two")
+
+    requester_client = _login_client(app, "req2@test.local")
+
+    forbidden = requester_client.get("/admin/users", follow_redirects=True)
+    _assert_ok(forbidden, "requester GET /admin/users")
+    assert "Admin User &amp; System Overview" not in forbidden.get_data(as_text=True)
+
+    admin_client = _login_client(app, "admin@test.local")
+
+    with app.app_context():
+        req2_id = User.query.filter_by(email="req2@test.local").first().id
+        admin_id = User.query.filter_by(email="admin@test.local").first().id
+
+    admin_page = admin_client.get("/admin/users")
+    _assert_ok(admin_page, "admin GET /admin/users")
+    assert "req2@test.local" in admin_page.get_data(as_text=True)
+
+    role_resp = post_form(
+        admin_client,
+        "/admin/users",
+        f"/admin/users/{req2_id}/role",
+        {"role": ROLE_TECHNICIAN},
+    )
+    _assert_ok(role_resp, "promote user to TECHNICIAN")
+    with app.app_context():
+        assert db.session.get(User, req2_id).role == ROLE_TECHNICIAN
+
+    self_demote = post_form(
+        admin_client,
+        "/admin/users",
+        f"/admin/users/{admin_id}/role",
+        {"role": "USER"},
+    )
+    _assert_ok(self_demote, "prevent admin self-demotion")
+    with app.app_context():
+        assert db.session.get(User, admin_id).role == ROLE_ADMIN
+
+    deactivate = post_form(
+        admin_client,
+        "/admin/users",
+        f"/admin/users/{req2_id}/status",
+        {"is_active": "0"},
+    )
+    _assert_ok(deactivate, "deactivate user")
+    with app.app_context():
+        assert db.session.get(User, req2_id).is_active is False

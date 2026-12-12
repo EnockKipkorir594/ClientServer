@@ -1,0 +1,213 @@
+from flask import Blueprint, flash, g, redirect, render_template, request, url_for
+
+from app.extensions import db
+from app.models import Comment, Notification, Ticket, User
+from app.services.permissions import (
+    ROLE_ADMIN,
+    ROLE_TECHNICIAN,
+    ROLE_USER,
+    can_view_ticket,
+    login_required,
+    roles_required,
+)
+from app.services.status_workflows import (
+    assign_ticket,
+    claim_ticket,
+    process_resolution_decision,
+    update_ticket_status,
+)
+from app.tickets.forms import CATEGORIES, PRIORITIES, STATUSES
+from app.tickets.services import create_ticket_submission, list_tickets_for_actor
+
+tickets_bp = Blueprint("tickets", __name__, url_prefix="/tickets")
+
+
+def _can_comment(user: User, ticket: Ticket) -> bool:
+    if not user or not getattr(user, "is_active", False):
+        return False
+    if ticket.status == "CLOSED":
+        return False
+    return can_view_ticket(user, ticket)
+
+
+def _visible_comments_for(user: User, ticket: Ticket):
+    if user.role == ROLE_USER:
+        return [c for c in ticket.comments if (c.visibility or "PUBLIC") == "PUBLIC"]
+    return list(ticket.comments)
+
+
+@tickets_bp.get("")
+@login_required
+def list_tickets():
+    tickets = list_tickets_for_actor(
+        actor=g.current_user,
+        status=request.args.get("status"),
+        priority=request.args.get("priority"),
+        category=request.args.get("category"),
+        query_text=request.args.get("q"),
+        only_unassigned=request.args.get("unassigned") == "1",
+    )
+    technicians = (
+        User.query.filter_by(role="TECHNICIAN", is_active=True)
+        .order_by(User.full_name.asc())
+        .all()
+        if g.current_user.role == ROLE_ADMIN
+        else []
+    )
+    return render_template(
+        "tickets/list.html",
+        tickets=tickets,
+        categories=CATEGORIES,
+        priorities=PRIORITIES,
+        statuses=STATUSES,
+        technicians=technicians,
+        user=g.current_user,
+    )
+
+
+@tickets_bp.get("/new")
+@roles_required(ROLE_USER)
+def new_ticket():
+    return render_template(
+        "tickets/new.html",
+        categories=CATEGORIES,
+        priorities=PRIORITIES,
+        user=g.current_user,
+    )
+
+
+@tickets_bp.post("")
+@roles_required(ROLE_USER)
+def create_ticket_post():
+    ticket, error = create_ticket_submission(
+        requester=g.current_user,
+        title=request.form.get("title", ""),
+        description=request.form.get("description", ""),
+        category=request.form.get("category", ""),
+        priority=None,
+    )
+    if error:
+        flash(error, "error")
+        return redirect(url_for("tickets.new_ticket"))
+
+    flash(f"Ticket {ticket.ticket_reference} created.", "success")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.get("/<int:ticket_id>")
+@login_required
+def ticket_detail(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    if not can_view_ticket(g.current_user, ticket):
+        flash("You are not authorized to view this ticket.", "error")
+        return redirect(url_for("tickets.list_tickets"))
+
+    technicians = (
+        User.query.filter_by(role="TECHNICIAN", is_active=True)
+        .order_by(User.full_name.asc())
+        .all()
+        if g.current_user.role == ROLE_ADMIN
+        else []
+    )
+    return render_template(
+        "tickets/detail.html",
+        ticket=ticket,
+        comments=_visible_comments_for(g.current_user, ticket),
+        user=g.current_user,
+        technicians=technicians,
+        can_comment=_can_comment(g.current_user, ticket),
+    )
+
+
+@tickets_bp.post("/<int:ticket_id>/comments")
+@login_required
+def add_comment_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    if not _can_comment(g.current_user, ticket):
+        flash("You are not authorized to comment on this ticket.", "error")
+        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+    body = (request.form.get("comment") or "").strip()
+    if not body:
+        flash("Comment cannot be empty.", "error")
+        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+    raw_vis = (request.form.get("visibility") or "PUBLIC").strip().upper()
+    if g.current_user.role == ROLE_USER:
+        visibility = "PUBLIC"
+    else:
+        visibility = raw_vis if raw_vis in ("PUBLIC", "INTERNAL") else "PUBLIC"
+
+    comment = Comment(
+        ticket_id=ticket.id,
+        user_id=g.current_user.id,
+        comment=body,
+        visibility=visibility,
+    )
+    db.session.add(comment)
+    if visibility == "PUBLIC" and g.current_user.id != ticket.created_by:
+        db.session.add(
+            Notification(
+                user_id=ticket.created_by,
+                ticket_id=ticket.id,
+                message=f"New comment on ticket {ticket.ticket_reference}.",
+            )
+        )
+    db.session.commit()
+    flash("Comment added.", "success")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.post("/<int:ticket_id>/claim")
+@roles_required(ROLE_TECHNICIAN)
+def claim_ticket_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    ok, message = claim_ticket(ticket=ticket, technician=g.current_user)
+    flash(message, "success" if ok else "error")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.post("/<int:ticket_id>/assign")
+@roles_required(ROLE_ADMIN)
+def assign_ticket_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    tech_id = request.form.get("technician_id", type=int)
+    explanation = request.form.get("explanation", "")
+    ok, message = assign_ticket(
+        ticket=ticket,
+        admin=g.current_user,
+        technician_id=tech_id,
+        explanation=explanation,
+    )
+    flash(message, "success" if ok else "error")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.post("/<int:ticket_id>/status")
+@login_required
+def update_status_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    ok, message = update_ticket_status(
+        ticket=ticket,
+        actor=g.current_user,
+        raw_target_status=request.form.get("status", ""),
+        explanation=request.form.get("explanation", ""),
+        resolution=request.form.get("resolution", ""),
+    )
+    flash(message, "success" if ok else "error")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+
+@tickets_bp.post("/<int:ticket_id>/resolution-decision")
+@roles_required(ROLE_USER)
+def resolve_decision_post(ticket_id: int):
+    ticket = db.get_or_404(Ticket, ticket_id)
+    raw_choice = request.form.get("action") or request.form.get("decision") or ""
+    ok, message = process_resolution_decision(
+        ticket=ticket,
+        requester=g.current_user,
+        raw_decision=raw_choice,
+        explanation=request.form.get("explanation", ""),
+    )
+    flash(message, "success" if ok else "error")
+    return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))

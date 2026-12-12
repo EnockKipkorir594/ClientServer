@@ -65,7 +65,9 @@ def can_view_ticket(user, ticket, *, retained_technician_ids=None):
 
     if current.role == ROLE_TECHNICIAN:
         assignee_id = _get_ticket_assignee_id(ticket)
-        if assignee_id is None or assignee_id == current.id:
+        if assignee_id == current.id:
+            return True
+        if assignee_id is None and getattr(ticket, "status", None) in ("OPEN", "REOPENED"):
             return True
         retained_ids = set(retained_technician_ids or ())
         return current.id in retained_ids

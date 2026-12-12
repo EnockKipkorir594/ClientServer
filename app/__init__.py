@@ -1,15 +1,16 @@
-
 import os
 
 from flask import Flask
 
+from app.auth.routes import auth_bp
 from app.config import (
     DevelopmentConfig,
     ProductionConfig,
     TestingConfig,
 )
-from app.extensions import db, migrate, csrf
-from app.auth.routes import auth_bp
+from app.extensions import csrf, db, migrate
+from app.routes.admin import admin_bp
+from app.tickets.routes import tickets_bp
 
 CONFIGURATIONS = {
     "development": DevelopmentConfig,
@@ -54,6 +55,8 @@ def create_app(config_name=None):
     csrf.init_app(app)
 
     app.register_blueprint(auth_bp)
+    app.register_blueprint(tickets_bp)
+    app.register_blueprint(admin_bp)
 
     @app.get("/health")
     def health_check():
@@ -63,4 +66,3 @@ def create_app(config_name=None):
         }, 200
 
     return app
-
