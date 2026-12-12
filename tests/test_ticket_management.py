@@ -1,3 +1,4 @@
+from flask_wtf.csrf import generate_csrf
 from pathlib import Path
 
 import re
@@ -307,12 +308,24 @@ def test_claim_sets_in_progress_and_unassigned_tech_cannot_comment(app):
         ticket_id = ticket.id
 
     tech2_client = _login_client(app, tech2_id)
+    csrf_val = ""
+    for path in (f"/tickets/{ticket_id}", "/tickets/new", "/tickets"):
+        page = tech2_client.get(path, follow_redirects=True).get_data(as_text=True)
+        m = re.search(r'name=["\']?csrf_token["\']?[^>]*value=["\']([^"\']+)["\']', page)
+        if not m:
+            m = re.search(r'value=["\']([^"\']+)["\'][^>]*name=["\']?csrf_token["\']?', page)
+        if m:
+            csrf_val = m.group(1)
+            break
+        if csrf_val:
+            break
     resp = tech2_client.post(
         f"/tickets/{ticket_id}/comments",
-        data={"comment": "Unassigned tech comment should fail"},
+        data={"comment": "Unassigned tech comment should fail", "csrf_token": csrf_val},
         follow_redirects=True,
     )
-    assert "You are not authorized to comment on this ticket." in resp.get_data(as_text=True)
+    body_text = resp.get_data(as_text=True)
+    assert "You are not authorized to comment on this ticket." in body_text, f"status={resp.status_code}, body={body_text[:1000]}"
 
     with app.app_context():
         assert Comment.query.filter_by(ticket_id=ticket_id).count() == 0

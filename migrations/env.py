@@ -104,6 +104,8 @@ def run_migrations_online():
             **conf_args
         )
 
+        if connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
         with context.begin_transaction():
             context.run_migrations()
 

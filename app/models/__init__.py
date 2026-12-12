@@ -16,7 +16,6 @@ from app.models.user import User
 
 ROLES = ("USER", "TECHNICIAN", "ADMIN")
 
-
 __all__ = [
     "db",
     "ROLES",
