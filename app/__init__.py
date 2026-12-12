@@ -9,6 +9,7 @@ from app.config import (
     TestingConfig,
 )
 from app.extensions import csrf, db, migrate
+from app.routes.admin import admin_bp
 from app.tickets.routes import tickets_bp
 
 CONFIGURATIONS = {
@@ -55,6 +56,7 @@ def create_app(config_name=None):
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(tickets_bp)
+    app.register_blueprint(admin_bp)
 
     @app.get("/health")
     def health_check():

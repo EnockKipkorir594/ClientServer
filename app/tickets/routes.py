@@ -1,7 +1,7 @@
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 
 from app.extensions import db
-from app.models import Comment, Ticket, TicketHistory, User
+from app.models import Comment, Ticket, User
 from app.services.permissions import (
     ROLE_ADMIN,
     ROLE_TECHNICIAN,
@@ -9,6 +9,12 @@ from app.services.permissions import (
     can_view_ticket,
     login_required,
     roles_required,
+)
+from app.services.status_workflows import (
+    assign_ticket,
+    claim_ticket,
+    process_resolution_decision,
+    update_ticket_status,
 )
 from app.tickets.forms import CATEGORIES, PRIORITIES, STATUSES
 from app.tickets.services import create_ticket_submission, list_tickets_for_actor
@@ -130,23 +136,8 @@ def add_comment_post(ticket_id: int):
 @roles_required(ROLE_TECHNICIAN)
 def claim_ticket_post(ticket_id: int):
     ticket = db.get_or_404(Ticket, ticket_id)
-    if ticket.assigned_to is not None or ticket.status not in ("OPEN", "REOPENED"):
-        flash("Ticket cannot be claimed in its current state.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    ticket.assigned_to = g.current_user.id
-    db.session.add(
-        TicketHistory(
-            ticket_id=ticket.id,
-            changed_by=g.current_user.id,
-            event_type="CLAIMED",
-            old_value="UNASSIGNED",
-            new_value=f"TECHNICIAN:{g.current_user.id}",
-            explanation=f"Claimed by {g.current_user.full_name}",
-        )
-    )
-    db.session.commit()
-    flash("Ticket claimed.", "success")
+    ok, message = claim_ticket(ticket=ticket, technician=g.current_user)
+    flash(message, "success" if ok else "error")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
 
@@ -155,25 +146,14 @@ def claim_ticket_post(ticket_id: int):
 def assign_ticket_post(ticket_id: int):
     ticket = db.get_or_404(Ticket, ticket_id)
     tech_id = request.form.get("technician_id", type=int)
-    tech = db.session.get(User, tech_id) if tech_id else None
-    if not tech or tech.role != ROLE_TECHNICIAN or not tech.is_active:
-        flash("Select a valid active technician.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    prev_val = f"TECHNICIAN:{ticket.assigned_to}" if ticket.assigned_to else "UNASSIGNED"
-    ticket.assigned_to = tech.id
-    db.session.add(
-        TicketHistory(
-            ticket_id=ticket.id,
-            changed_by=g.current_user.id,
-            event_type="ASSIGNED",
-            old_value=prev_val,
-            new_value=f"TECHNICIAN:{tech.id}",
-            explanation=(request.form.get("explanation") or "").strip() or f"Assigned to {tech.full_name}",
-        )
+    explanation = request.form.get("explanation", "")
+    ok, message = assign_ticket(
+        ticket=ticket,
+        admin=g.current_user,
+        technician_id=tech_id,
+        explanation=explanation,
     )
-    db.session.commit()
-    flash("Ticket assignment updated.", "success")
+    flash(message, "success" if ok else "error")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
 
@@ -181,59 +161,14 @@ def assign_ticket_post(ticket_id: int):
 @login_required
 def update_status_post(ticket_id: int):
     ticket = db.get_or_404(Ticket, ticket_id)
-    target = (request.form.get("status") or "").strip().upper().replace(" ", "_")
-    explanation = (request.form.get("explanation") or "").strip()
-    resolution = (request.form.get("resolution") or "").strip()
-
-    if target == "CLOSED" and g.current_user.role == ROLE_ADMIN:
-        if not explanation:
-            flash("Explanation is required for administrative closure.", "error")
-            return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-        old_status = ticket.status
-        ticket.status = "CLOSED"
-        db.session.add(
-            TicketHistory(
-                ticket_id=ticket.id,
-                changed_by=g.current_user.id,
-                event_type="ADMIN_OVERRIDE_CLOSE",
-                old_value=old_status,
-                new_value="CLOSED",
-                explanation=explanation,
-            )
-        )
-        db.session.commit()
-        flash("Ticket closed.", "success")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    if g.current_user.role != ROLE_TECHNICIAN or ticket.assigned_to != g.current_user.id:
-        flash("Only the assigned technician can update work status.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    old_status = ticket.status
-    if target == "IN_PROGRESS":
-        ticket.status = "IN_PROGRESS"
-    elif target == "RESOLVED":
-        if not resolution:
-            flash("Resolution details are required before marking RESOLVED.", "error")
-            return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-        ticket.resolution = resolution
-        ticket.status = "RESOLVED"
-    else:
-        flash("Unsupported status transition.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    db.session.add(
-        TicketHistory(
-            ticket_id=ticket.id,
-            changed_by=g.current_user.id,
-            event_type="STATUS_CHANGE",
-            old_value=old_status,
-            new_value=ticket.status,
-            explanation=resolution or explanation or None,
-        )
+    ok, message = update_ticket_status(
+        ticket=ticket,
+        actor=g.current_user,
+        raw_target_status=request.form.get("status", ""),
+        explanation=request.form.get("explanation", ""),
+        resolution=request.form.get("resolution", ""),
     )
-    db.session.commit()
-    flash("Ticket status updated.", "success")
+    flash(message, "success" if ok else "error")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
 
@@ -241,38 +176,11 @@ def update_status_post(ticket_id: int):
 @roles_required(ROLE_USER)
 def resolve_decision_post(ticket_id: int):
     ticket = db.get_or_404(Ticket, ticket_id)
-    if ticket.created_by != g.current_user.id or ticket.status != "RESOLVED":
-        flash("Resolution decision is not permitted on this ticket.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    decision = (request.form.get("decision") or "").strip().lower()
-    explanation = (request.form.get("explanation") or "").strip()
-
-    if decision == "confirm":
-        ticket.status = "CLOSED"
-        event_type = "RESOLUTION_CONFIRMED"
-        new_val = "CLOSED"
-    elif decision == "reject":
-        if not explanation:
-            flash("Please explain why you are rejecting the resolution.", "error")
-            return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-        ticket.status = "REOPENED"
-        event_type = "RESOLUTION_REJECTED"
-        new_val = "REOPENED"
-    else:
-        flash("Invalid decision selected.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    db.session.add(
-        TicketHistory(
-            ticket_id=ticket.id,
-            changed_by=g.current_user.id,
-            event_type=event_type,
-            old_value="RESOLVED",
-            new_value=new_val,
-            explanation=explanation or None,
-        )
+    ok, message = process_resolution_decision(
+        ticket=ticket,
+        requester=g.current_user,
+        raw_decision=request.form.get("decision", ""),
+        explanation=request.form.get("explanation", ""),
     )
-    db.session.commit()
-    flash("Resolution decision recorded.", "success")
+    flash(message, "success" if ok else "error")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
