@@ -120,7 +120,7 @@
 <div class="card mb-4">
   <div class="card-header">Comments</div>
   <div class="card-body">
-    {% for c in ticket.comments %}
+    {% for c in comments %}
       <div class="border-bottom pb-2 mb-2">
         <div class="small text-muted">
           <strong>{{ c.author.full_name }}</strong> ({{ c.author.role }}) &middot; {{ c.created_at.strftime("%Y-%m-%d %H:%M UTC") }}

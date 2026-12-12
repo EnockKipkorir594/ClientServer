@@ -14,6 +14,7 @@ class Comment(db.Model):
     ticket_id = db.Column(db.Integer, db.ForeignKey("tickets.id"), nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     comment = db.Column(db.Text, nullable=False)
+    visibility = db.Column(db.String(20), nullable=False, default="PUBLIC")
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
 
     ticket = db.relationship("Ticket", back_populates="comments")

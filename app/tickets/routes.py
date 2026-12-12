@@ -1,7 +1,7 @@
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 
 from app.extensions import db
-from app.models import Comment, Ticket, User
+from app.models import Comment, Notification, Ticket, User
 from app.services.permissions import (
     ROLE_ADMIN,
     ROLE_TECHNICIAN,
@@ -28,6 +28,12 @@ def _can_comment(user: User, ticket: Ticket) -> bool:
     if ticket.status == "CLOSED":
         return False
     return can_view_ticket(user, ticket)
+
+
+def _visible_comments_for(user: User, ticket: Ticket):
+    if user.role == ROLE_USER:
+        return [c for c in ticket.comments if (c.visibility or "PUBLIC") == "PUBLIC"]
+    return list(ticket.comments)
 
 
 @tickets_bp.get("")
@@ -78,7 +84,7 @@ def create_ticket_post():
         title=request.form.get("title", ""),
         description=request.form.get("description", ""),
         category=request.form.get("category", ""),
-        priority=request.form.get("priority", ""),
+        priority=None,
     )
     if error:
         flash(error, "error")
@@ -106,6 +112,7 @@ def ticket_detail(ticket_id: int):
     return render_template(
         "tickets/detail.html",
         ticket=ticket,
+        comments=_visible_comments_for(g.current_user, ticket),
         user=g.current_user,
         technicians=technicians,
         can_comment=_can_comment(g.current_user, ticket),
@@ -125,8 +132,27 @@ def add_comment_post(ticket_id: int):
         flash("Comment cannot be empty.", "error")
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
-    comment = Comment(ticket_id=ticket.id, user_id=g.current_user.id, comment=body)
+    raw_vis = (request.form.get("visibility") or "PUBLIC").strip().upper()
+    if g.current_user.role == ROLE_USER:
+        visibility = "PUBLIC"
+    else:
+        visibility = raw_vis if raw_vis in ("PUBLIC", "INTERNAL") else "PUBLIC"
+
+    comment = Comment(
+        ticket_id=ticket.id,
+        user_id=g.current_user.id,
+        comment=body,
+        visibility=visibility,
+    )
     db.session.add(comment)
+    if visibility == "PUBLIC" and g.current_user.id != ticket.created_by:
+        db.session.add(
+            Notification(
+                user_id=ticket.created_by,
+                ticket_id=ticket.id,
+                message=f"New comment on ticket {ticket.ticket_reference}.",
+            )
+        )
     db.session.commit()
     flash("Comment added.", "success")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
@@ -176,10 +202,11 @@ def update_status_post(ticket_id: int):
 @roles_required(ROLE_USER)
 def resolve_decision_post(ticket_id: int):
     ticket = db.get_or_404(Ticket, ticket_id)
+    raw_choice = request.form.get("action") or request.form.get("decision") or ""
     ok, message = process_resolution_decision(
         ticket=ticket,
         requester=g.current_user,
-        raw_decision=request.form.get("decision", ""),
+        raw_decision=raw_choice,
         explanation=request.form.get("explanation", ""),
     )
     flash(message, "success" if ok else "error")

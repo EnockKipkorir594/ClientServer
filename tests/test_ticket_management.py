@@ -1,14 +1,33 @@
 import re
+import subprocess
+import sys
 
 from werkzeug.security import generate_password_hash
 
 from app.auth.services import create_server_session
 from app.extensions import db
-from app.models import User
-from app.models.ticket_history import TicketHistory
-from app.models.ticket import Ticket
+from app.models import (
+    AssignmentHistory,
+    Comment,
+    Notification,
+    Resolution,
+    ResolutionResponse,
+    Ticket,
+    TicketHistory,
+    User,
+)
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN, ROLE_USER
-from app.tickets.services import create_ticket_submission, get_ticket_by_reference, list_tickets_for_actor
+from app.services.status_workflows import (
+    assign_ticket,
+    claim_ticket,
+    process_resolution_decision,
+    update_ticket_status,
+)
+from app.tickets.services import (
+    create_ticket_submission,
+    get_ticket_by_reference,
+    list_tickets_for_actor,
+)
 
 
 def _make_user(email: str, role: str = ROLE_USER, is_active: bool = True, name: str = "User"):
@@ -49,6 +68,7 @@ def test_create_ticket_submission_sets_open_status_reference_and_history(app):
         assert ticket is not None
         assert ticket.id is not None
         assert ticket.status == "OPEN"
+        assert ticket.priority == "MEDIUM"
         assert ticket.created_by == requester.id
         assert ticket.assigned_to is None
         assert re.fullmatch(r"TKT-\d{8}-[0-9A-F]{6}", ticket.ticket_reference)
@@ -122,3 +142,142 @@ def test_ticket_routes_enforce_role_and_ownership_visibility(app):
         req_a_user = db.session.get(User, req_a_id)
         visible_for_a = list_tickets_for_actor(req_a_user)
         assert [t.id for t in visible_for_a] == [ticket_a_id]
+
+
+def test_competing_claims_assignment_and_rejection_reopen_behavior(app):
+    with app.app_context():
+        requester = _make_user("req.wf@example.com", ROLE_USER, True, "Requester WF")
+        tech1 = _make_user("tech1.wf@example.com", ROLE_TECHNICIAN, True, "Tech One")
+        tech2 = _make_user("tech2.wf@example.com", ROLE_TECHNICIAN, True, "Tech Two")
+        admin = _make_user("admin.wf@example.com", ROLE_ADMIN, True, "Admin WF")
+
+        ticket, err = create_ticket_submission(
+            requester=requester,
+            title="Printer queue jammed on floor 2",
+            description="Print jobs sit queued without printing on shared network printer.",
+            category="Printers and Peripherals",
+        )
+        assert err is None
+
+        ok_claim1, _ = claim_ticket(ticket, tech1)
+        assert ok_claim1 is True
+        assert ticket.assigned_to == tech1.id
+
+        ok_claim2, _ = claim_ticket(ticket, tech2)
+        assert ok_claim2 is False
+        assert ticket.assigned_to == tech1.id
+
+        ok_reassign_no_reason, _ = assign_ticket(ticket, admin, tech2.id, explanation="")
+        assert ok_reassign_no_reason is False
+
+        ok_reassign, _ = assign_ticket(
+            ticket, admin, tech2.id, explanation="Escalating to second technician"
+        )
+        assert ok_reassign is True
+        assert ticket.assigned_to == tech2.id
+        assert ticket.status == "IN_PROGRESS"
+
+        ok_res, _ = update_ticket_status(
+            ticket,
+            tech2,
+            "RESOLVED",
+            resolution="Cleared stuck spooler service and restarted print daemon.",
+        )
+        assert ok_res is True
+        assert ticket.status == "RESOLVED"
+        assert Resolution.query.filter_by(ticket_id=ticket.id).count() == 1
+
+        ok_rej, _ = process_resolution_decision(
+            ticket,
+            requester,
+            "reject",
+            explanation="Printer jammed again on the next job.",
+        )
+        assert ok_rej is True
+        assert ticket.status == "OPEN"
+        assert ticket.assigned_to is None
+        assert ResolutionResponse.query.filter_by(ticket_id=ticket.id).count() == 1
+
+        ok_second_resp, _ = process_resolution_decision(
+            ticket,
+            requester,
+            "confirm",
+            explanation="Duplicate response should fail",
+        )
+        assert ok_second_resp is False
+        assert AssignmentHistory.query.filter_by(ticket_id=ticket.id).count() >= 3
+
+
+def test_internal_comment_privacy_and_notifications(app):
+    with app.app_context():
+        requester = _make_user("req.comm@example.com", ROLE_USER, True, "Requester Comm")
+        tech = _make_user("tech.comm@example.com", ROLE_TECHNICIAN, True, "Tech Comm")
+        req_id = requester.id
+        tech_id = tech.id
+
+        ticket, _ = create_ticket_submission(
+            requester=requester,
+            title="VPN gateway slow during peak hours",
+            description="Throughput drops below 2 Mbps between 9am and 11am daily.",
+            category="Network and Connectivity",
+        )
+        claim_ticket(ticket, tech)
+        ticket_id = ticket.id
+
+    tech_client = _login_client(app, tech_id)
+    with app.app_context():
+        db.session.add_all(
+            [
+                Comment(
+                    ticket_id=ticket_id,
+                    user_id=tech_id,
+                    comment="Internal note: checking ISP peering saturation.",
+                    visibility="INTERNAL",
+                ),
+                Comment(
+                    ticket_id=ticket_id,
+                    user_id=tech_id,
+                    comment="Public update: investigating gateway load.",
+                    visibility="PUBLIC",
+                ),
+            ]
+        )
+        db.session.commit()
+
+    req_client = _login_client(app, req_id)
+    detail_html = req_client.get(f"/tickets/{ticket_id}").get_data(as_text=True)
+    assert "Public update: investigating gateway load." in detail_html
+    assert "Internal note: checking ISP peering saturation." not in detail_html
+
+    with app.app_context():
+        notifs = Notification.query.filter_by(user_id=req_id, ticket_id=ticket_id).all()
+        assert len(notifs) >= 1
+
+
+def test_alembic_upgrade_head_on_fresh_sqlite(tmp_path):
+    db_path = tmp_path / "migrated.db"
+    script_path = tmp_path / "run_upgrade.py"
+    script_path.write_text(
+        "import os\n"
+        "from app import create_app\n"
+        "from app.config import Config\n"
+        "from flask_migrate import upgrade\n\n"
+        "class UpgradeConfig(Config):\n"
+        "    SQLALCHEMY_DATABASE_URI = os.environ['TEST_DB_URI']\n"
+        "    WTF_CSRF_ENABLED = False\n\n"
+        "app = create_app(UpgradeConfig)\n"
+        "with app.app_context():\n"
+        "    upgrade()\n"
+    )
+    env = dict(__import__("os").environ)
+    env["SECRET_KEY"] = "test-secret-key"
+    env["PYTHONPATH"] = "/home/alli-jnr/Desktop/ClientServer"
+    env["TEST_DB_URI"] = f"sqlite:///{db_path}"
+    proc = subprocess.run(
+        [sys.executable, str(script_path)],
+        cwd="/home/alli-jnr/Desktop/ClientServer",
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"alembic upgrade failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"

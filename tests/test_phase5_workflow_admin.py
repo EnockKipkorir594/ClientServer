@@ -1,64 +1,39 @@
-import re
-
-from werkzeug.security import generate_password_hash
-
 from app.auth.services import create_server_session
 from app.models import Comment, Ticket, TicketHistory, User, db
-from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN, ROLE_USER
+from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN
+from tests.conftest import post_form, register_user
 
 
-def _create_user(app, email: str, role: str, full_name: str, is_active: bool = True) -> int:
-    with app.app_context():
-        user = User(
-            full_name=full_name,
-            email=email,
-            password_hash=generate_password_hash("StrongPass123!"),
-            role=role,
-            is_active=is_active,
-        )
-        db.session.add(user)
-        db.session.commit()
-        return user.id
+def _assert_ok(resp, label: str):
+    assert resp.status_code == 200, (
+        f"{label} returned {resp.status_code}: {resp.get_data(as_text=True)[:400]}"
+    )
 
 
-def _authed_client(app, user_id: int):
+def _login_client(app, email: str):
     client = app.test_client()
     with app.app_context():
-        user = db.session.get(User, user_id)
+        user = User.query.filter_by(email=email).first()
+        assert user is not None, f"User {email} not found"
         token = create_server_session(user)
     with client.session_transaction() as sess:
         sess["server_session_token"] = token
     return client
 
 
-def _csrf_from_html(html: str) -> str:
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert match, f"CSRF token not found in HTML: {html[:300]}"
-    return match.group(1)
-
-
-def _submit_form(client, page_url: str, post_url: str, data: dict):
-    page = client.get(page_url)
-    assert page.status_code == 200, f"GET {page_url} failed with {page.status_code}"
-    token = _csrf_from_html(page.get_data(as_text=True))
-    payload = dict(data)
-    payload["csrf_token"] = token
-    resp = client.post(post_url, data=payload, follow_redirects=True)
-    assert resp.status_code == 200, (
-        f"POST {post_url} returned {resp.status_code}: {resp.get_data(as_text=True)[:300]}"
-    )
-    return resp
-
-
 def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(app):
-    req_id = _create_user(app, "req1@test.local", ROLE_USER, "Requester One")
-    with app.app_context():
-        tech1_id = User.query.filter_by(email="tech1@test.local").first().id
+    reg_client = app.test_client()
+    reg_resp = register_user(
+        reg_client,
+        "Requester One",
+        "req1@test.local",
+        "RequesterPass123!",
+    )
+    _assert_ok(reg_resp, "register requester")
 
-    requester_client = _authed_client(app, req_id)
-    tech_client = _authed_client(app, tech1_id)
+    requester_client = _login_client(app, "req1@test.local")
 
-    _submit_form(
+    created = post_form(
         requester_client,
         "/tickets/new",
         "/tickets",
@@ -69,6 +44,7 @@ def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(ap
             "priority": "HIGH",
         },
     )
+    _assert_ok(created, "create ticket")
 
     with app.app_context():
         ticket = Ticket.query.filter_by(title="VPN tunnel drops every hour").first()
@@ -76,22 +52,27 @@ def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(ap
         assert ticket.status == "OPEN"
         assert ticket.assigned_to is None
         ticket_id = ticket.id
-        detail_url = f"/tickets/{ticket_id}"
+        tech1_id = User.query.filter_by(email="tech1@test.local").first().id
 
-    _submit_form(tech_client, detail_url, f"/tickets/{ticket_id}/claim", {})
+    detail_url = f"/tickets/{ticket_id}"
+    tech_client = _login_client(app, "tech1@test.local")
+
+    claimed = post_form(tech_client, detail_url, f"/tickets/{ticket_id}/claim", {})
+    _assert_ok(claimed, "claim ticket")
     with app.app_context():
         assert db.session.get(Ticket, ticket_id).assigned_to == tech1_id
 
-    _submit_form(
+    in_prog = post_form(
         tech_client,
         detail_url,
         f"/tickets/{ticket_id}/status",
         {"status": "IN_PROGRESS", "explanation": "Inspecting VPN gateway logs"},
     )
+    _assert_ok(in_prog, "set IN_PROGRESS")
     with app.app_context():
         assert db.session.get(Ticket, ticket_id).status == "IN_PROGRESS"
 
-    _submit_form(
+    resolved = post_form(
         tech_client,
         detail_url,
         f"/tickets/{ticket_id}/status",
@@ -100,27 +81,35 @@ def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(ap
             "resolution": "Updated dead-peer detection timeout on VPN profile.",
         },
     )
+    _assert_ok(resolved, "set RESOLVED")
     with app.app_context():
         ticket = db.session.get(Ticket, ticket_id)
         assert ticket.status == "RESOLVED"
         assert ticket.resolved_at is not None
 
-    _submit_form(
+    rejected = post_form(
         requester_client,
         detail_url,
         f"/tickets/{ticket_id}/resolution-decision",
         {
-            "decision": "reject",
+            "action": "reject",
             "explanation": "Session still dropped after 60 minutes.",
         },
     )
+    _assert_ok(rejected, "reject resolution")
     with app.app_context():
         ticket = db.session.get(Ticket, ticket_id)
-        assert ticket.status == "REOPENED"
+        assert ticket.status == "OPEN"
+        assert ticket.assigned_to is None
         assert ticket.closed_at is None
 
-    _submit_form(
-        tech_client,
+    tech_client_2 = _login_client(app, "tech1@test.local")
+
+    re_claimed = post_form(tech_client_2, detail_url, f"/tickets/{ticket_id}/claim", {})
+    _assert_ok(re_claimed, "re-claim ticket")
+
+    re_resolved = post_form(
+        tech_client_2,
         detail_url,
         f"/tickets/{ticket_id}/status",
         {
@@ -128,13 +117,15 @@ def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(ap
             "resolution": "Replaced corrupted local VPN adapter driver.",
         },
     )
+    _assert_ok(re_resolved, "re-resolve ticket")
 
-    _submit_form(
+    confirmed = post_form(
         requester_client,
         detail_url,
         f"/tickets/{ticket_id}/resolution-decision",
-        {"decision": "confirm", "explanation": "Verified stable for 2 hours."},
+        {"action": "confirm", "explanation": "Verified stable for 2 hours."},
     )
+    _assert_ok(confirmed, "confirm resolution")
 
     with app.app_context():
         ticket = db.session.get(Ticket, ticket_id)
@@ -152,60 +143,76 @@ def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(ap
             "CLAIMED",
             "STATUS_CHANGE",
             "STATUS_CHANGE",
+            "ASSIGNED",
             "RESOLUTION_REJECTED",
+            "CLAIMED",
             "STATUS_CHANGE",
             "RESOLUTION_CONFIRMED",
         ]
 
-    _submit_form(
+    blocked_comment = post_form(
         requester_client,
         detail_url,
         f"/tickets/{ticket_id}/comments",
         {"comment": "Should not be saved on closed ticket"},
     )
+    _assert_ok(blocked_comment, "comment on closed ticket")
     with app.app_context():
         assert Comment.query.filter_by(ticket_id=ticket_id).count() == 0
 
 
 def test_admin_user_management_guards_and_updates(app):
-    req2_id = _create_user(app, "req2@test.local", ROLE_USER, "Requester Two")
-    with app.app_context():
-        admin_id = User.query.filter_by(email="admin@test.local").first().id
+    reg_client = app.test_client()
+    reg_resp = register_user(
+        reg_client,
+        "Requester Two",
+        "req2@test.local",
+        "RequesterPass123!",
+    )
+    _assert_ok(reg_resp, "register requester two")
 
-    requester_client = _authed_client(app, req2_id)
-    admin_client = _authed_client(app, admin_id)
+    requester_client = _login_client(app, "req2@test.local")
 
     forbidden = requester_client.get("/admin/users", follow_redirects=True)
-    assert forbidden.status_code == 200
+    _assert_ok(forbidden, "requester GET /admin/users")
     assert "Admin User &amp; System Overview" not in forbidden.get_data(as_text=True)
 
+    admin_client = _login_client(app, "admin@test.local")
+
+    with app.app_context():
+        req2_id = User.query.filter_by(email="req2@test.local").first().id
+        admin_id = User.query.filter_by(email="admin@test.local").first().id
+
     admin_page = admin_client.get("/admin/users")
-    assert admin_page.status_code == 200
+    _assert_ok(admin_page, "admin GET /admin/users")
     assert "req2@test.local" in admin_page.get_data(as_text=True)
 
-    _submit_form(
+    role_resp = post_form(
         admin_client,
         "/admin/users",
         f"/admin/users/{req2_id}/role",
         {"role": ROLE_TECHNICIAN},
     )
+    _assert_ok(role_resp, "promote user to TECHNICIAN")
     with app.app_context():
         assert db.session.get(User, req2_id).role == ROLE_TECHNICIAN
 
-    _submit_form(
+    self_demote = post_form(
         admin_client,
         "/admin/users",
         f"/admin/users/{admin_id}/role",
-        {"role": ROLE_USER},
+        {"role": "USER"},
     )
+    _assert_ok(self_demote, "prevent admin self-demotion")
     with app.app_context():
         assert db.session.get(User, admin_id).role == ROLE_ADMIN
 
-    _submit_form(
+    deactivate = post_form(
         admin_client,
         "/admin/users",
         f"/admin/users/{req2_id}/status",
         {"is_active": "0"},
     )
+    _assert_ok(deactivate, "deactivate user")
     with app.app_context():
         assert db.session.get(User, req2_id).is_active is False

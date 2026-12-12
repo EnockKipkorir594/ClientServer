@@ -9,7 +9,7 @@ CATEGORIES = (
     "Other",
 )
 
-PRIORITIES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+PRIORITIES = ("LOW", "MEDIUM", "HIGH", "URGENT")
 
 STATUSES = ("OPEN", "IN_PROGRESS", "RESOLVED", "REOPENED", "CLOSED")
 
@@ -18,14 +18,13 @@ def validate_ticket_creation_payload(
     title: str | None,
     description: str | None,
     category: str | None,
-    priority: str | None,
+    priority: str | None = None,
 ):
-    """Validate and normalize ticket creation fields."""
+    """Validate and normalize ticket creation fields; default priority to MEDIUM."""
 
     clean_title = (title or "").strip()
     clean_description = (description or "").strip()
     clean_category = (category or "").strip()
-    clean_priority = (priority or "").strip().upper()
 
     if len(clean_title) < 4:
         return None, "Ticket title must be at least 4 characters long."
@@ -35,14 +34,12 @@ def validate_ticket_creation_payload(
         return None, "Ticket description must be at least 10 characters long."
     if clean_category not in CATEGORIES:
         return None, "Invalid ticket category selected."
-    if clean_priority not in PRIORITIES:
-        return None, "Invalid ticket priority selected."
 
     return {
         "title": clean_title,
         "description": clean_description,
         "category": clean_category,
-        "priority": clean_priority,
+        "priority": "MEDIUM",
     }, None
 
 
