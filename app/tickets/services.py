@@ -2,9 +2,7 @@ from datetime import datetime, timezone
 import secrets
 
 from app.extensions import db
-from app.models import User
-from app.models.ticket import Ticket
-from app.models.ticket_history import TicketHistory
+from app.models import AuditLog, Ticket, TicketHistory, User
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN, ROLE_USER, is_requester
 from app.tickets.forms import normalize_ticket_filters, validate_ticket_creation_payload
 
@@ -29,9 +27,9 @@ def create_ticket_submission(
     title: str | None,
     description: str | None,
     category: str | None,
-    priority: str | None,
+    priority: str | None = None,
 ):
-    """Create a new ticket in OPEN state with an initial CREATED history entry."""
+    """Create a new ticket in OPEN state with MEDIUM priority and initial history."""
 
     if not requester or not getattr(requester, "is_active", False):
         return None, "An active account is required to submit a ticket."
@@ -70,7 +68,14 @@ def create_ticket_submission(
         new_value="OPEN",
         explanation=f"Category={payload['category']}, Priority={payload['priority']}",
     )
-    db.session.add(history_entry)
+    audit = AuditLog(
+        actor_id=requester.id,
+        action="TICKET_CREATED",
+        target_type="Ticket",
+        target_id=ticket.id,
+        details=f"Reference={reference}, Priority={payload['priority']}",
+    )
+    db.session.add_all([history_entry, audit])
     db.session.commit()
     return ticket, None
 
@@ -111,11 +116,11 @@ def list_tickets_for_actor(
         query = query.filter(Ticket.created_by == actor.id)
     elif actor.role == ROLE_TECHNICIAN:
         if only_unassigned:
-            query = query.filter(Ticket.assigned_to.is_(None), Ticket.status == "OPEN")
+            query = query.filter(Ticket.assigned_to.is_(None), Ticket.status.in_(("OPEN", "REOPENED")))
         else:
             query = query.filter(
                 (Ticket.assigned_to == actor.id)
-                | ((Ticket.assigned_to.is_(None)) & (Ticket.status == "OPEN"))
+                | ((Ticket.assigned_to.is_(None)) & (Ticket.status.in_(("OPEN", "REOPENED"))))
             )
     elif actor.role == ROLE_ADMIN and only_unassigned:
         query = query.filter(Ticket.assigned_to.is_(None))
