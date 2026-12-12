@@ -29,3 +29,20 @@ class Ticket(db.Model):
     )
     resolved_at = db.Column(db.DateTime(timezone=True), nullable=True)
     closed_at = db.Column(db.DateTime(timezone=True), nullable=True)
+
+    requester = db.relationship("User", foreign_keys=[created_by], lazy=True)
+    technician = db.relationship("User", foreign_keys=[assigned_to], lazy=True)
+    comments = db.relationship(
+        "Comment",
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        order_by="Comment.created_at",
+        lazy=True,
+    )
+    history = db.relationship(
+        "TicketHistory",
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        order_by="TicketHistory.created_at",
+        lazy=True,
+    )
