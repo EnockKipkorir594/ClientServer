@@ -10,6 +10,9 @@
     <div class="d-flex justify-content-between align-items-start">
       <div>
         <span class="badge bg-secondary mb-1">{{ ticket.ticket_reference }}</span>
+        {% if ticket.is_archived %}
+          <span class="badge bg-dark mb-1">ARCHIVED</span>
+        {% endif %}
         <h1 class="h4">{{ ticket.title }}</h1>
       </div>
       <span class="badge bg-primary fs-6">{{ ticket.status }}</span>
@@ -27,17 +30,22 @@
         <strong>Recorded Resolution:</strong> {{ ticket.resolution }}
       </div>
     {% endif %}
+    {% if ticket.is_archived and ticket.archive_reason %}
+      <div class="alert alert-secondary mt-3 mb-0">
+        <strong>Archive Reason:</strong> {{ ticket.archive_reason }}
+      </div>
+    {% endif %}
   </div>
 </div>
 
-{% if user.role == "TECHNICIAN" and not ticket.assigned_to and ticket.status in ("OPEN", "REOPENED") %}
+{% if user.role == "TECHNICIAN" and not ticket.assigned_to and ticket.status == "OPEN" and not ticket.is_archived %}
   <form class="mb-3" method="post" action="{{ url_for('tickets.claim_ticket_post', ticket_id=ticket.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button class="btn btn-success" type="submit">Claim Ticket</button>
   </form>
 {% endif %}
 
-{% if user.role == "TECHNICIAN" and ticket.assigned_to == user.id %}
+{% if user.role == "TECHNICIAN" and ticket.assigned_to == user.id and not ticket.is_archived %}
   <div class="card mb-4">
     <div class="card-header">Technician Actions</div>
     <div class="card-body">
@@ -62,7 +70,7 @@
   </div>
 {% endif %}
 
-{% if user.role == "USER" and ticket.created_by == user.id and ticket.status == "RESOLVED" %}
+{% if user.role == "USER" and ticket.created_by == user.id and ticket.status == "RESOLVED" and not ticket.is_archived %}
   <div class="card mb-4">
     <div class="card-header">Confirm or Reject Resolution</div>
     <div class="card-body">
@@ -81,28 +89,30 @@
 
 {% if user.role == "ADMIN" %}
   <div class="card mb-4">
-    <div class="card-header">Admin Assignment &amp; Override</div>
+    <div class="card-header">Admin Assignment &amp; Lifecycle Actions</div>
     <div class="card-body">
-      <form class="row g-2 mb-3" method="post" action="{{ url_for('tickets.assign_ticket_post', ticket_id=ticket.id) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="col-md-5">
-          <select class="form-select" name="technician_id" required>
-            <option value="">Select Technician</option>
-            {% for tech in technicians %}
-              <option value="{{ tech.id }}" {{ 'selected' if ticket.assigned_to == tech.id else '' }}>{{ tech.full_name }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="col-md-5">
-          <input class="form-control" name="explanation" type="text" placeholder="Assignment note (optional)">
-        </div>
-        <div class="col-md-2 d-grid">
-          <button class="btn btn-dark" type="submit">Assign</button>
-        </div>
-      </form>
+      {% if not ticket.is_archived %}
+        <form class="row g-2 mb-3" method="post" action="{{ url_for('tickets.assign_ticket_post', ticket_id=ticket.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="col-md-5">
+            <select class="form-select" name="technician_id" required>
+              <option value="">Select Technician</option>
+              {% for tech in technicians %}
+                <option value="{{ tech.id }}" {{ 'selected' if ticket.assigned_to == tech.id else '' }}>{{ tech.full_name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-5">
+            <input class="form-control" name="explanation" type="text" placeholder="Assignment / reassignment reason">
+          </div>
+          <div class="col-md-2 d-grid">
+            <button class="btn btn-dark" type="submit">Assign</button>
+          </div>
+        </form>
+      {% endif %}
 
-      {% if ticket.status != "CLOSED" %}
-        <form class="row g-2" method="post" action="{{ url_for('tickets.update_status_post', ticket_id=ticket.id) }}">
+      {% if ticket.status != "CLOSED" and not ticket.is_archived %}
+        <form class="row g-2 mb-3" method="post" action="{{ url_for('tickets.update_status_post', ticket_id=ticket.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="status" value="CLOSED">
           <div class="col-md-9">
@@ -113,6 +123,40 @@
           </div>
         </form>
       {% endif %}
+
+      {% if ticket.status == "CLOSED" and not ticket.is_archived %}
+        <form class="row g-2 mb-3" method="post" action="{{ url_for('tickets.reopen_ticket_post', ticket_id=ticket.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="col-md-9">
+            <input class="form-control" name="reason" type="text" placeholder="Required reason to reopen closed ticket" required>
+          </div>
+          <div class="col-md-3 d-grid">
+            <button class="btn btn-warning" type="submit">Reopen Ticket</button>
+          </div>
+        </form>
+
+        <form class="row g-2" method="post" action="{{ url_for('tickets.archive_ticket_post', ticket_id=ticket.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="col-md-9">
+            <input class="form-control" name="reason" type="text" placeholder="Archive reason (optional)">
+          </div>
+          <div class="col-md-3 d-grid">
+            <button class="btn btn-outline-secondary" type="submit">Archive Ticket</button>
+          </div>
+        </form>
+      {% endif %}
+
+      {% if ticket.is_archived %}
+        <form class="row g-2" method="post" action="{{ url_for('tickets.restore_ticket_post', ticket_id=ticket.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="col-md-9">
+            <input class="form-control" name="reason" type="text" placeholder="Restore reason (optional)">
+          </div>
+          <div class="col-md-3 d-grid">
+            <button class="btn btn-outline-success" type="submit">Restore Ticket</button>
+          </div>
+        </form>
+      {% endif %}
     </div>
   </div>
 {% endif %}
@@ -120,10 +164,13 @@
 <div class="card mb-4">
   <div class="card-header">Comments</div>
   <div class="card-body">
-    {% for c in ticket.comments %}
+    {% for c in comments %}
       <div class="border-bottom pb-2 mb-2">
         <div class="small text-muted">
           <strong>{{ c.author.full_name }}</strong> ({{ c.author.role }}) &middot; {{ c.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+          {% if user.role != "USER" %}
+            <span class="badge {{ 'bg-warning text-dark' if c.visibility == 'INTERNAL' else 'bg-light text-dark border' }} ms-1">{{ c.visibility or 'PUBLIC' }}</span>
+          {% endif %}
         </div>
         <div>{{ c.comment }}</div>
       </div>
@@ -134,6 +181,15 @@
     {% if can_comment %}
       <form method="post" action="{{ url_for('tickets.add_comment_post', ticket_id=ticket.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if user.role != "USER" %}
+          <div class="mb-2">
+            <label class="form-label small" for="visibility">Comment Visibility</label>
+            <select class="form-select form-select-sm w-auto" id="visibility" name="visibility">
+              <option value="PUBLIC">PUBLIC</option>
+              <option value="INTERNAL">INTERNAL</option>
+            </select>
+          </div>
+        {% endif %}
         <div class="mb-2">
           <textarea class="form-control" name="comment" rows="2" placeholder="Write a comment..." required></textarea>
         </div>

@@ -50,6 +50,20 @@ def _get_ticket_assignee_id(ticket):
     return getattr(ticket, "assigned_to_id", None)
 
 
+def _is_access_revoked(user_id, ticket_id) -> bool:
+    if not user_id or not ticket_id:
+        return False
+    try:
+        from app.models.access_revocation import TicketAccessRevocation
+
+        return (
+            TicketAccessRevocation.query.filter_by(ticket_id=ticket_id, user_id=user_id).first()
+            is not None
+        )
+    except Exception:
+        return False
+
+
 def can_view_ticket(user, ticket, *, retained_technician_ids=None):
     """Determine server-side read access for a ticket based on role and assignment."""
 
@@ -60,12 +74,18 @@ def can_view_ticket(user, ticket, *, retained_technician_ids=None):
     if current.role == ROLE_ADMIN:
         return True
 
+    ticket_id = getattr(ticket, "id", None)
+    if _is_access_revoked(getattr(current, "id", None), ticket_id):
+        return False
+
     if current.role == ROLE_USER:
         return _get_ticket_owner_id(ticket) == current.id
 
     if current.role == ROLE_TECHNICIAN:
         assignee_id = _get_ticket_assignee_id(ticket)
-        if assignee_id is None or assignee_id == current.id:
+        if assignee_id == current.id:
+            return True
+        if assignee_id is None and getattr(ticket, "status", None) == "OPEN":
             return True
         retained_ids = set(retained_technician_ids or ())
         return current.id in retained_ids
