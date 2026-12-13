@@ -11,7 +11,7 @@ CATEGORIES = (
 
 PRIORITIES = ("LOW", "MEDIUM", "HIGH", "URGENT")
 
-STATUSES = ("OPEN", "IN_PROGRESS", "RESOLVED", "REOPENED", "CLOSED")
+STATUSES = ("OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED")
 
 
 def validate_ticket_creation_payload(

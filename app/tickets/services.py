@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import secrets
 
 from app.extensions import db
-from app.models import AuditLog, Ticket, TicketHistory, User
+from app.models import AuditLog, Category, StatusHistory, Ticket, TicketHistory, User
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN, ROLE_USER, is_requester
 from app.tickets.forms import normalize_ticket_filters, validate_ticket_creation_payload
 
@@ -20,6 +20,16 @@ def generate_unique_ticket_reference(now: datetime | None = None) -> str:
         reference = f"TKT-{stamp}-{suffix}"
         if Ticket.query.filter_by(ticket_reference=reference).first() is None:
             return reference
+
+
+def _resolve_or_create_category_id(category_name: str) -> int | None:
+    existing = Category.query.filter_by(name=category_name).first()
+    if existing:
+        return existing.id
+    cat = Category(name=category_name, is_active=True)
+    db.session.add(cat)
+    db.session.flush()
+    return cat.id
 
 
 def create_ticket_submission(
@@ -41,21 +51,24 @@ def create_ticket_submission(
         title=title,
         description=description,
         category=category,
-        priority=priority,
+        priority=None,
     )
     if error:
         return None, error
 
     reference = generate_unique_ticket_reference()
+    category_id = _resolve_or_create_category_id(payload["category"])
     ticket = Ticket(
         ticket_reference=reference,
         title=payload["title"],
         description=payload["description"],
         category=payload["category"],
-        priority=payload["priority"],
+        category_id=category_id,
+        priority="MEDIUM",
         status="OPEN",
         created_by=requester.id,
         assigned_to=None,
+        is_archived=False,
     )
     db.session.add(ticket)
     db.session.flush()
@@ -66,16 +79,23 @@ def create_ticket_submission(
         event_type="CREATED",
         old_value=None,
         new_value="OPEN",
-        explanation=f"Category={payload['category']}, Priority={payload['priority']}",
+        explanation=f"Category={payload['category']}, Priority=MEDIUM",
+    )
+    status_entry = StatusHistory(
+        ticket_id=ticket.id,
+        changed_by=requester.id,
+        from_status=None,
+        to_status="OPEN",
+        reason="Ticket created",
     )
     audit = AuditLog(
         actor_id=requester.id,
         action="TICKET_CREATED",
         target_type="Ticket",
         target_id=ticket.id,
-        details=f"Reference={reference}, Priority={payload['priority']}",
+        details=f"Reference={reference}, Priority=MEDIUM",
     )
-    db.session.add_all([history_entry, audit])
+    db.session.add_all([history_entry, status_entry, audit])
     db.session.commit()
     return ticket, None
 
@@ -98,6 +118,7 @@ def list_tickets_for_actor(
     category: str | None = None,
     query_text: str | None = None,
     only_unassigned: bool = False,
+    include_archived: bool = False,
 ):
     """Return tickets visible to `actor` applying validated filters."""
 
@@ -112,15 +133,18 @@ def list_tickets_for_actor(
     )
     query = Ticket.query
 
+    if not include_archived:
+        query = query.filter(Ticket.is_archived.is_(False))
+
     if actor.role == ROLE_USER:
         query = query.filter(Ticket.created_by == actor.id)
     elif actor.role == ROLE_TECHNICIAN:
         if only_unassigned:
-            query = query.filter(Ticket.assigned_to.is_(None), Ticket.status.in_(("OPEN", "REOPENED")))
+            query = query.filter(Ticket.assigned_to.is_(None), Ticket.status == "OPEN")
         else:
             query = query.filter(
                 (Ticket.assigned_to == actor.id)
-                | ((Ticket.assigned_to.is_(None)) & (Ticket.status.in_(("OPEN", "REOPENED"))))
+                | ((Ticket.assigned_to.is_(None)) & (Ticket.status == "OPEN"))
             )
     elif actor.role == ROLE_ADMIN and only_unassigned:
         query = query.filter(Ticket.assigned_to.is_(None))
