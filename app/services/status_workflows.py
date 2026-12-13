@@ -58,6 +58,7 @@ def claim_ticket(ticket: Ticket, technician: User) -> tuple[bool, str]:
         .update(
             {
                 Ticket.assigned_to: technician.id,
+                Ticket.status: "IN_PROGRESS",
                 Ticket.updated_at: _now_utc(),
             },
             synchronize_session=False,
@@ -116,6 +117,11 @@ def assign_ticket(
     tech = db.session.get(User, technician_id) if technician_id else None
     if not tech or tech.role != ROLE_TECHNICIAN or not tech.is_active:
         return False, "Select a valid active technician."
+
+    if getattr(ticket, "is_archived", False):
+        return False, "Cannot assign or reassign an archived ticket."
+    if ticket.status in ("RESOLVED", "CLOSED"):
+        return False, f"Cannot assign or reassign a ticket in {ticket.status} status."
 
     cleaned_reason = (explanation or "").strip()
     prev_tech_id = ticket.assigned_to
@@ -188,32 +194,6 @@ def update_ticket_status(
     cleaned_explanation = (explanation or "").strip()
     cleaned_resolution = (resolution or "").strip()
     old_status = ticket.status
-
-    if target == "CLOSED" and actor.role == ROLE_ADMIN and actor.is_active:
-        if not cleaned_explanation:
-            return False, "Explanation is required for administrative closure."
-        ticket.status = "CLOSED"
-        ticket.closed_at = _now_utc()
-        _record_history(
-            ticket=ticket,
-            actor=actor,
-            event_type="ADMIN_OVERRIDE_CLOSE",
-            old_value=old_status,
-            new_value="CLOSED",
-            explanation=cleaned_explanation,
-        )
-        db.session.add(
-            AuditLog(
-                actor_id=actor.id,
-                action="TICKET_ADMIN_CLOSED",
-                target_type="Ticket",
-                target_id=ticket.id,
-                details=cleaned_explanation,
-            )
-        )
-        _notify(ticket.created_by, ticket.id, f"Ticket {ticket.ticket_reference} was closed.")
-        db.session.commit()
-        return True, "Ticket closed."
 
     if actor.role != ROLE_TECHNICIAN or not actor.is_active or ticket.assigned_to != actor.id:
         return False, "Only the assigned technician can update work status."

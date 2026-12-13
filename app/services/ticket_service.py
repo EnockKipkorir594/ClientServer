@@ -341,14 +341,15 @@ def confirm_or_reject_resolution(requester: User, ticket_id: int, action: str, e
     if clean_action == "reject":
         if not clean_explanation:
             return None, "Please provide an explanation when rejecting a resolution.", 400
-        ticket.status = "REOPENED"
+        ticket.status = "OPEN"
+        ticket.assigned_to = None
         ticket.updated_at = utc_now()
         record_history(
             ticket=ticket,
             actor=requester,
             event_type="RESOLUTION_REJECTED",
             old_value="RESOLVED",
-            new_value="REOPENED",
+            new_value="OPEN",
             explanation=clean_explanation,
         )
         db.session.commit()

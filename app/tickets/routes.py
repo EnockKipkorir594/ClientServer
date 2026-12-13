@@ -25,7 +25,9 @@ tickets_bp = Blueprint("tickets", __name__, url_prefix="/tickets")
 def _can_comment(user: User, ticket: Ticket) -> bool:
     if not user or not getattr(user, "is_active", False):
         return False
-    if ticket.status == "CLOSED":
+    if ticket.status == "CLOSED" or getattr(ticket, "is_archived", False):
+        return False
+    if user.role == ROLE_TECHNICIAN and ticket.assigned_to != user.id:
         return False
     return can_view_ticket(user, ticket)
 
@@ -145,12 +147,33 @@ def add_comment_post(ticket_id: int):
         visibility=visibility,
     )
     db.session.add(comment)
-    if visibility == "PUBLIC" and g.current_user.id != ticket.created_by:
+    recipient_ids: set[int] = set()
+    if visibility == "PUBLIC":
+        if ticket.created_by != g.current_user.id:
+            recipient_ids.add(ticket.created_by)
+        if ticket.assigned_to and ticket.assigned_to != g.current_user.id:
+            recipient_ids.add(ticket.assigned_to)
+        for hist in getattr(ticket, "history", []) or []:
+            if hist.event_type == "ASSIGNED" and hist.old_value and hist.old_value.startswith("TECHNICIAN:"):
+                try:
+                    prev_id = int(hist.old_value.split(":", 1)[1])
+                    if prev_id != g.current_user.id:
+                        recipient_ids.add(prev_id)
+                except ValueError:
+                    pass
+    elif visibility == "INTERNAL":
+        if ticket.assigned_to and ticket.assigned_to != g.current_user.id:
+            recipient_ids.add(ticket.assigned_to)
+        for admin_user in User.query.filter_by(role=ROLE_ADMIN, is_active=True).all():
+            if admin_user.id != g.current_user.id:
+                recipient_ids.add(admin_user.id)
+
+    for uid in recipient_ids:
         db.session.add(
             Notification(
-                user_id=ticket.created_by,
+                user_id=uid,
                 ticket_id=ticket.id,
-                message=f"New comment on ticket {ticket.ticket_reference}.",
+                message=f"New {visibility.lower()} comment on ticket {ticket.ticket_reference}.",
             )
         )
     db.session.commit()

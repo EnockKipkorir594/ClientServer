@@ -1,5 +1,5 @@
 from app.auth.services import create_server_session
-from app.models import Comment, Ticket, TicketHistory, User, db
+from app.models import Comment, ServerSession, Ticket, TicketHistory, User, db
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN
 from tests.conftest import post_form, register_user
 
@@ -60,7 +60,9 @@ def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(ap
     claimed = post_form(tech_client, detail_url, f"/tickets/{ticket_id}/claim", {})
     _assert_ok(claimed, "claim ticket")
     with app.app_context():
-        assert db.session.get(Ticket, ticket_id).assigned_to == tech1_id
+        claimed_ticket = db.session.get(Ticket, ticket_id)
+        assert claimed_ticket.assigned_to == tech1_id
+        assert claimed_ticket.status == "IN_PROGRESS"
 
     in_prog = post_form(
         tech_client,
@@ -216,3 +218,5 @@ def test_admin_user_management_guards_and_updates(app):
     _assert_ok(deactivate, "deactivate user")
     with app.app_context():
         assert db.session.get(User, req2_id).is_active is False
+        active_sessions = ServerSession.query.filter_by(user_id=req2_id, revoked_at=None).count()
+        assert active_sessions == 0

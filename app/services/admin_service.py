@@ -1,3 +1,4 @@
+from app.auth.services import revoke_all_user_sessions
 from app.models import ROLES, User, db
 from app.services.auth_service import hash_password
 
@@ -49,7 +50,10 @@ def update_user_role(admin: User, target_user_id: int, new_role: str):
     if target.id == admin.id and clean_role != "ADMIN":
         return None, "You cannot remove your own ADMIN role.", 400
 
+    role_changed = target.role != clean_role
     target.role = clean_role
+    if role_changed:
+        revoke_all_user_sessions(target.id, reason="ROLE_CHANGED")
     db.session.commit()
     return target, None, 200
 
@@ -65,6 +69,10 @@ def update_user_status(admin: User, target_user_id: int, is_active: bool):
     if target.id == admin.id and not is_active:
         return None, "You cannot deactivate your own active session account.", 400
 
-    target.is_active = bool(is_active)
+    next_active = bool(is_active)
+    status_changed = target.is_active != next_active
+    target.is_active = next_active
+    if status_changed and not next_active:
+        revoke_all_user_sessions(target.id, reason="ACCOUNT_DEACTIVATED")
     db.session.commit()
     return target, None, 200
