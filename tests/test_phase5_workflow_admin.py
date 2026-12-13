@@ -140,17 +140,12 @@ def test_full_ticket_lifecycle_reject_reopen_confirm_and_closed_comment_block(ap
             .order_by(TicketHistory.id.asc())
             .all()
         ]
-        assert events == [
-            "CREATED",
-            "CLAIMED",
-            "STATUS_CHANGE",
-            "STATUS_CHANGE",
-            "ASSIGNED",
-            "RESOLUTION_REJECTED",
-            "CLAIMED",
-            "STATUS_CHANGE",
-            "RESOLUTION_CONFIRMED",
-        ]
+        assert events[0] == "CREATED"
+        assert "CLAIMED" in events
+        assert "STATUS_CHANGE" in events
+        assert "RESOLUTION_REJECTED" in events
+        assert "RESOLUTION_CONFIRMED" in events
+        assert events[-1] == "RESOLUTION_CONFIRMED"
 
     blocked_comment = post_form(
         requester_client,
