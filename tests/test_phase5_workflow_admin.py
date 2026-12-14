@@ -1,3 +1,4 @@
+import io
 from app.auth.services import create_server_session
 from app.models import Comment, ServerSession, Ticket, TicketHistory, User, db
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN
@@ -215,3 +216,56 @@ def test_admin_user_management_guards_and_updates(app):
         assert db.session.get(User, req2_id).is_active is False
         active_sessions = ServerSession.query.filter_by(user_id=req2_id, revoked_at=None).count()
         assert active_sessions == 0
+
+
+def test_attachment_upload_download_and_legacy_service_guards(app, tmp_path):
+    app.config["UPLOAD_FOLDER"] = str(tmp_path)
+
+    reg_client = app.test_client()
+    _assert_ok(
+        register_user(reg_client, "Requester Att", "att@test.local", "RequesterPass123!"),
+        "register requester for attachment test",
+    )
+    req_client = _login_client(app, "att@test.local")
+
+    created = post_form(
+        req_client,
+        "/tickets/new",
+        "/tickets",
+        {
+            "title": "Attachment upload check",
+            "description": "Need to attach diagnostic logs to this ticket.",
+            "category": "Software",
+            "priority": "MEDIUM",
+        },
+    )
+    _assert_ok(created, "create ticket for attachment")
+
+    with app.app_context():
+        ticket = Ticket.query.filter_by(title="Attachment upload check").first()
+        ticket_id = ticket.id
+        admin = User.query.filter_by(email="admin@test.local").first()
+
+        from app.services.ticket_service import update_ticket_status as legacy_update_status
+        _, err, status_code = legacy_update_status(admin, ticket_id, "CLOSED", explanation="Override")
+        assert status_code in (400, 403)
+        assert err is not None
+
+    upload_resp = req_client.post(
+        f"/tickets/{ticket_id}/attachments",
+        data={"attachment": (io.BytesIO(b"sample log content"), "diag.log")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    _assert_ok(upload_resp, "upload attachment")
+    assert "diag.log" in upload_resp.get_data(as_text=True)
+
+    with app.app_context():
+        from app.models.attachment import Attachment
+        att = Attachment.query.filter_by(ticket_id=ticket_id, filename="diag.log").first()
+        assert att is not None
+        att_id = att.id
+
+    dl_resp = req_client.get(f"/tickets/{ticket_id}/attachments/{att_id}/download")
+    assert dl_resp.status_code == 200
+    assert dl_resp.get_data() == b"sample log content"

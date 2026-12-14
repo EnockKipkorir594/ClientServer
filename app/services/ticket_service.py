@@ -2,14 +2,13 @@ from datetime import datetime, timezone
 import secrets
 from sqlalchemy import update
 from app.models import (
-    CATEGORIES,
-    PRIORITIES,
     Comment,
     Ticket,
     TicketHistory,
     User,
     db,
 )
+from app.tickets.forms import CATEGORIES, PRIORITIES
 
 
 def utc_now():
@@ -250,29 +249,11 @@ def update_ticket_status(
     target = (new_status or "").strip().upper().replace(" ", "_")
     old_status = ticket.status
 
-    if target == "CLOSED" and actor.role == "ADMIN":
-        clean_explanation = (explanation or "").strip()
-        if not clean_explanation:
-            return None, "An explanation is required for an administrative closure override.", 400
-        ticket.status = "CLOSED"
-        ticket.closed_at = utc_now()
-        ticket.updated_at = utc_now()
-        record_history(
-            ticket=ticket,
-            actor=actor,
-            event_type="ADMIN_OVERRIDE_CLOSE",
-            old_value=old_status,
-            new_value="CLOSED",
-            explanation=clean_explanation,
-        )
-        db.session.commit()
-        return ticket, None, 200
-
     if actor.role != "TECHNICIAN" or ticket.assigned_to != actor.id:
         return None, "Only the assigned technician can update ticket work status.", 403
 
     if target == "IN_PROGRESS":
-        if old_status not in ("OPEN", "REOPENED"):
+        if old_status != "OPEN":
             return None, f"Cannot move ticket from {old_status} to IN_PROGRESS.", 409
         ticket.status = "IN_PROGRESS"
         ticket.updated_at = utc_now()
@@ -285,7 +266,7 @@ def update_ticket_status(
             explanation=explanation,
         )
     elif target == "RESOLVED":
-        if old_status not in ("OPEN", "IN_PROGRESS", "REOPENED"):
+        if old_status not in ("OPEN", "IN_PROGRESS"):
             return None, f"Cannot resolve ticket from {old_status}.", 409
         clean_resolution = (resolution or "").strip()
         if not clean_resolution:
