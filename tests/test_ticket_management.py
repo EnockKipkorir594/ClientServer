@@ -360,7 +360,9 @@ def test_admin_reopen_archive_and_restore_workflow(app):
         assert ticket.assigned_to is None
         assert ticket.closed_at is None
 
-        update_ticket_status(ticket, admin, "CLOSED", explanation="Closed by admin")
+        claim_ticket(ticket, tech)
+        update_ticket_status(ticket, tech, "RESOLVED", resolution="Re-resolved dock firmware.")
+        process_resolution_decision(ticket, requester, "confirm", explanation="Confirmed fixed.")
         ok_arch, _ = archive_ticket(ticket, admin, reason="Completed and archived")
         assert ok_arch is True
         assert ticket.is_archived is True

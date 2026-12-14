@@ -178,7 +178,38 @@
       <p class="text-muted mb-2">No comments yet.</p>
     {% endfor %}
 
+    
+<div class="card mb-4">
+  <div class="card-header">Attachments</div>
+  <div class="card-body">
+    {% if ticket.attachments %}
+      <ul class="list-group mb-3">
+        {% for att in ticket.attachments %}
+          <li class="list-group-item d-flex justify-content-between align-items-center">
+            <span>{{ att.filename }}{% if att.file_size %} <small class="text-muted">({{ att.file_size }} bytes)</small>{% endif %}</span>
+            <a class="btn btn-sm btn-outline-primary" href="{{ url_for('tickets.download_attachment_get', ticket_id=ticket.id, attachment_id=att.id) }}">Download</a>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-muted small mb-3">No attachments uploaded yet.</p>
+    {% endif %}
+
     {% if can_comment %}
+      <form class="row g-2" method="post" enctype="multipart/form-data" action="{{ url_for('tickets.upload_attachment_post', ticket_id=ticket.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-md-9">
+          <input class="form-control" type="file" name="attachment" required>
+        </div>
+        <div class="col-md-3 d-grid">
+          <button class="btn btn-outline-secondary" type="submit">Upload File</button>
+        </div>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if can_comment %}
       <form method="post" action="{{ url_for('tickets.add_comment_post', ticket_id=ticket.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {% if user.role != "USER" %}
