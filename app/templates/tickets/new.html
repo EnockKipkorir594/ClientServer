@@ -12,23 +12,13 @@
             <label class="form-label" for="title">Title</label>
             <input class="form-control" id="title" name="title" type="text" required>
           </div>
-          <div class="row">
-            <div class="col-md-6 mb-3">
-              <label class="form-label" for="category">Category</label>
-              <select class="form-select" id="category" name="category" required>
-                {% for cat in categories %}
-                  <option value="{{ cat }}">{{ cat }}</option>
-                {% endfor %}
-              </select>
-            </div>
-            <div class="col-md-6 mb-3">
-              <label class="form-label" for="priority">Priority</label>
-              <select class="form-select" id="priority" name="priority" required>
-                {% for prio in priorities %}
-                  <option value="{{ prio }}" {{ 'selected' if prio == 'MEDIUM' else '' }}>{{ prio }}</option>
-                {% endfor %}
-              </select>
-            </div>
+          <div class="mb-3">
+            <label class="form-label" for="category">Category</label>
+            <select class="form-select" id="category" name="category" required>
+              {% for cat in categories %}
+                <option value="{{ cat }}">{{ cat }}</option>
+              {% endfor %}
+            </select>
           </div>
           <div class="mb-3">
             <label class="form-label" for="description">Description</label>

@@ -84,7 +84,8 @@ def test_registration_login_logout_and_password_hashing(app, client):
         assert server_session.revoke_reason == "LOGOUT"
 
 
-def test_csrf_required_on_login_post(client):
+def test_csrf_required_on_login_post(app, client):
+    app.config["WTF_CSRF_ENABLED"] = True
     response = client.post(
         "/auth/login",
         data={
