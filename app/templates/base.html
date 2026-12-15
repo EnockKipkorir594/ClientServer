@@ -21,6 +21,9 @@
 
       <div class="navbar-nav ms-auto">
         {% if g.current_user %}
+          <a class="nav-link me-2" href="{{ url_for('notifications.list_notifications') }}">
+            Notifications
+          </a>
           <span class="navbar-text text-light me-3">
             {{ g.current_user.full_name }}
             ({{ g.current_user.role }})

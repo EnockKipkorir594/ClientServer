@@ -234,7 +234,7 @@ def test_attachment_upload_download_and_legacy_service_guards(app, tmp_path):
         "/tickets",
         {
             "title": "Attachment upload check",
-            "description": "Need to attach diagnostic logs to this ticket.",
+            "description": "Need to attach diagnostic files to this ticket.",
             "category": "Software",
             "priority": "MEDIUM",
         },
@@ -251,21 +251,31 @@ def test_attachment_upload_download_and_legacy_service_guards(app, tmp_path):
         assert status_code in (400, 403)
         assert err is not None
 
-    upload_resp = req_client.post(
+    bad_ext_resp = req_client.post(
         f"/tickets/{ticket_id}/attachments",
         data={"attachment": (io.BytesIO(b"sample log content"), "diag.log")},
         content_type="multipart/form-data",
         follow_redirects=True,
     )
-    _assert_ok(upload_resp, "upload attachment")
-    assert "diag.log" in upload_resp.get_data(as_text=True)
+    _assert_ok(bad_ext_resp, "reject unsupported attachment format")
+    assert "Unsupported file type" in bad_ext_resp.get_data(as_text=True)
+
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    upload_resp = req_client.post(
+        f"/tickets/{ticket_id}/attachments",
+        data={"attachment": (io.BytesIO(png_bytes), "diag.png")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    _assert_ok(upload_resp, "upload png attachment")
+    assert "diag.png" in upload_resp.get_data(as_text=True)
 
     with app.app_context():
         from app.models.attachment import Attachment
-        att = Attachment.query.filter_by(ticket_id=ticket_id, filename="diag.log").first()
+        att = Attachment.query.filter_by(ticket_id=ticket_id, filename="diag.png").first()
         assert att is not None
         att_id = att.id
 
     dl_resp = req_client.get(f"/tickets/{ticket_id}/attachments/{att_id}/download")
     assert dl_resp.status_code == 200
-    assert dl_resp.get_data() == b"sample log content"
+    assert dl_resp.get_data() == png_bytes

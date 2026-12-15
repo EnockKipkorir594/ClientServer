@@ -293,15 +293,36 @@ def _attachment_upload_dir() -> Path:
     return upload_dir
 
 
-def _allowed_attachment_filename(filename: str) -> bool:
+def _attachment_ext(filename: str) -> str:
     if "." not in filename:
+        return ""
+    return filename.rsplit(".", 1)[1].lower()
+
+
+def _allowed_attachment_filename(filename: str) -> bool:
+    ext = _attachment_ext(filename)
+    if not ext:
         return False
-    ext = filename.rsplit(".", 1)[1].lower()
     allowed = current_app.config.get(
         "ALLOWED_ATTACHMENT_EXTENSIONS",
-        {"png", "jpg", "jpeg", "gif", "pdf", "txt", "log", "csv", "zip"},
+        {"pdf", "jpg", "jpeg", "png"},
     )
     return ext in {str(item).lower().lstrip(".") for item in allowed}
+
+
+def _valid_file_signature(path: Path, ext: str) -> bool:
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(16)
+    except OSError:
+        return False
+    if ext == "pdf":
+        return header.startswith(b"%PDF-")
+    if ext in ("jpg", "jpeg"):
+        return header.startswith(b"\xff\xd8\xff")
+    if ext == "png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    return False
 
 
 @tickets_bp.post("/<int:ticket_id>/attachments")
@@ -312,33 +333,60 @@ def upload_attachment_post(ticket_id: int):
         flash("You are not authorized to upload attachments to this ticket.", "error")
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
+    max_files = int(current_app.config.get("MAX_ATTACHMENTS_PER_TICKET", 5))
+    current_count = Attachment.query.filter_by(ticket_id=ticket.id).count()
+    if current_count >= max_files:
+        flash(f"Maximum of {max_files} attachments per ticket reached.", "error")
+        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
     upload = request.files.get("attachment") or request.files.get("file")
     if not upload or not upload.filename:
         flash("Please choose a file to upload.", "error")
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
     safe_name = secure_filename(upload.filename)
+    ext = _attachment_ext(safe_name)
     if not safe_name or not _allowed_attachment_filename(safe_name):
-        flash("Unsupported or invalid file type.", "error")
+        flash("Unsupported file type. Allowed formats: PDF, JPG, JPEG, PNG.", "error")
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
     upload_dir = _attachment_upload_dir()
-    stored_name = f"{uuid4().hex}_{safe_name}"
-    dest_path = upload_dir / stored_name
-    upload.save(dest_path)
+    staged_name = f".tmp_{uuid4().hex}_{safe_name}"
+    staged_path = upload_dir / staged_name
+    final_name = f"{uuid4().hex}_{safe_name}"
+    final_path = upload_dir / final_name
 
-    file_size = dest_path.stat().st_size if dest_path.exists() else None
-    record = Attachment(
-        ticket_id=ticket.id,
-        uploaded_by=g.current_user.id,
-        filename=safe_name,
-        storage_path=stored_name,
-        content_type=upload.mimetype,
-        file_size=file_size,
-    )
-    db.session.add(record)
-    ticket.updated_at = db.session.get(Ticket, ticket.id).updated_at
-    db.session.commit()
+    try:
+        upload.save(staged_path)
+        file_size = staged_path.stat().st_size
+        max_bytes = int(current_app.config.get("MAX_CONTENT_LENGTH", 10 * 1024 * 1024))
+        if file_size <= 0 or file_size > max_bytes:
+            staged_path.unlink(missing_ok=True)
+            flash("Attachment must be non-empty and within the 10 MB limit.", "error")
+            return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+        if not _valid_file_signature(staged_path, ext):
+            staged_path.unlink(missing_ok=True)
+            flash("Uploaded file content does not match its declared format.", "error")
+            return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+        staged_path.replace(final_path)
+        record = Attachment(
+            ticket_id=ticket.id,
+            uploaded_by=g.current_user.id,
+            filename=safe_name,
+            storage_path=final_name,
+            content_type=upload.mimetype,
+            file_size=file_size,
+        )
+        db.session.add(record)
+        db.session.commit()
+    except Exception:
+        staged_path.unlink(missing_ok=True)
+        final_path.unlink(missing_ok=True)
+        db.session.rollback()
+        raise
+
     flash(f"Attachment '{safe_name}' uploaded.", "success")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
