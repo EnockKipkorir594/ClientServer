@@ -325,18 +325,32 @@ def _valid_file_signature(path: Path, ext: str) -> bool:
     return False
 
 
+def reconcile_attachment_storage(app) -> None:
+    with app.app_context():
+        configured = app.config.get("UPLOAD_FOLDER")
+        upload_dir = Path(configured) if configured else (Path(app.instance_path) / "uploads")
+        if not upload_dir.exists() or not upload_dir.is_dir():
+            return
+
+        referenced = {
+            row[0]
+            for row in db.session.query(Attachment.storage_path).all()
+            if row[0]
+        }
+
+        for entry in upload_dir.iterdir():
+            if not entry.is_file():
+                continue
+            if entry.name.startswith(".tmp_") or entry.name not in referenced:
+                entry.unlink(missing_ok=True)
+
+
 @tickets_bp.post("/<int:ticket_id>/attachments")
 @login_required
 def upload_attachment_post(ticket_id: int):
     ticket = db.get_or_404(Ticket, ticket_id)
     if not _can_comment(g.current_user, ticket):
         flash("You are not authorized to upload attachments to this ticket.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    max_files = int(current_app.config.get("MAX_ATTACHMENTS_PER_TICKET", 5))
-    current_count = Attachment.query.filter_by(ticket_id=ticket.id).count()
-    if current_count >= max_files:
-        flash(f"Maximum of {max_files} attachments per ticket reached.", "error")
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
     upload = request.files.get("attachment") or request.files.get("file")
@@ -359,8 +373,10 @@ def upload_attachment_post(ticket_id: int):
     try:
         upload.save(staged_path)
         file_size = staged_path.stat().st_size
-        max_bytes = int(current_app.config.get("MAX_CONTENT_LENGTH", 10 * 1024 * 1024))
-        if file_size <= 0 or file_size > max_bytes:
+        max_file_bytes = int(
+            current_app.config.get("MAX_ATTACHMENT_SIZE_BYTES", 10 * 1024 * 1024)
+        )
+        if file_size <= 0 or file_size > max_file_bytes:
             staged_path.unlink(missing_ok=True)
             flash("Attachment must be non-empty and within the 10 MB limit.", "error")
             return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
@@ -370,9 +386,27 @@ def upload_attachment_post(ticket_id: int):
             flash("Uploaded file content does not match its declared format.", "error")
             return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
+        locked_ticket = (
+            db.session.query(Ticket)
+            .filter(Ticket.id == ticket.id)
+            .with_for_update()
+            .one_or_none()
+        )
+        if locked_ticket is None:
+            staged_path.unlink(missing_ok=True)
+            flash("Ticket not found.", "error")
+            return redirect(url_for("tickets.tickets_list"))
+
+        max_files = int(current_app.config.get("MAX_ATTACHMENTS_PER_TICKET", 5))
+        current_count = Attachment.query.filter_by(ticket_id=locked_ticket.id).count()
+        if current_count >= max_files:
+            staged_path.unlink(missing_ok=True)
+            flash(f"Maximum of {max_files} attachments per ticket reached.", "error")
+            return redirect(url_for("tickets.ticket_detail", ticket_id=locked_ticket.id))
+
         staged_path.replace(final_path)
         record = Attachment(
-            ticket_id=ticket.id,
+            ticket_id=locked_ticket.id,
             uploaded_by=g.current_user.id,
             filename=safe_name,
             storage_path=final_name,

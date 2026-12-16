@@ -32,7 +32,8 @@ class Config:
 
     # Attachment upload settings (SRS FR-27..FR-29)
     UPLOAD_FOLDER = str(BASE_DIR / "instance" / "uploads" / "ticket_attachments")
-    MAX_CONTENT_LENGTH = 10 * 1024 * 1024
+    MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024
+    MAX_CONTENT_LENGTH = 10 * 1024 * 1024 + 64 * 1024
     MAX_ATTACHMENTS_PER_TICKET = 5
     ALLOWED_ATTACHMENT_EXTENSIONS = {"pdf", "jpg", "jpeg", "png"}
 

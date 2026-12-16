@@ -9,7 +9,9 @@ from tests.test_phase5_workflow_admin import _assert_ok, _login_client
 
 
 def test_attachment_max_five_signature_validation_and_staging_cleanup(app, tmp_path):
-    app.config["UPLOAD_FOLDER"] = str(tmp_path)
+    upload_dir = upload_dir / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    app.config["UPLOAD_FOLDER"] = str(upload_dir)
 
     reg_client = app.test_client()
     _assert_ok(
@@ -207,3 +209,125 @@ def test_atomic_claim_rejects_second_technician(app):
         assert ok1 is True
         assert ok2 is False
         assert db.session.get(Ticket, ticket.id).assigned_to == t1.id
+
+
+def test_exact_ten_megabyte_png_and_startup_orphan_reconciliation(app, tmp_path):
+    upload_dir = upload_dir / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    app.config["UPLOAD_FOLDER"] = str(upload_dir)
+
+    reg_client = app.test_client()
+    _assert_ok(
+        register_user(reg_client, "TenMB Req", "p6_10mb@test.local", "TenMBPass123!"),
+        "register 10mb requester",
+    )
+    req_client = _login_client(app, "p6_10mb@test.local")
+
+    created = post_form(
+        req_client,
+        "/tickets/new",
+        "/tickets",
+        {
+            "title": "Exact 10MB attachment check",
+            "description": "Verifying exact 10MB PNG is accepted and orphans are cleaned on startup.",
+            "category": "Software",
+            "priority": "MEDIUM",
+        },
+    )
+    _assert_ok(created, "create 10mb ticket")
+
+    with app.app_context():
+        ticket_id = Ticket.query.filter_by(title="Exact 10MB attachment check").first().id
+
+    exact_10mb = 10 * 1024 * 1024
+    png_header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    exact_payload = png_header + (b"\x00" * (exact_10mb - len(png_header)))
+    assert len(exact_payload) == exact_10mb
+
+    resp = req_client.post(
+        f"/tickets/{ticket_id}/attachments",
+        data={"attachment": (io.BytesIO(exact_payload), "exact_10mb.png")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    _assert_ok(resp, "upload exact 10mb png")
+    assert "exact_10mb.png" in resp.get_data(as_text=True)
+
+    # Plant a staged file and an unreferenced orphan file, then run startup reconciliation
+    stale_tmp = upload_dir / ".tmp_crashed_upload.png"
+    orphan_file = upload_dir / "orphan_unreferenced.png"
+    stale_tmp.write_bytes(b"stale")
+    orphan_file.write_bytes(png_header)
+
+    from app.tickets.routes import reconcile_attachment_storage
+
+    reconcile_attachment_storage(app)
+
+    assert not stale_tmp.exists()
+    assert not orphan_file.exists()
+    with app.app_context():
+        att = Attachment.query.filter_by(ticket_id=ticket_id, filename="exact_10mb.png").first()
+        assert att is not None
+        assert att.file_size == exact_10mb
+        assert (upload_dir / att.storage_path).exists()
+
+
+def test_concurrent_uploads_respect_max_five_attachment_limit(app, tmp_path):
+    upload_dir = upload_dir / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    app.config["UPLOAD_FOLDER"] = str(upload_dir)
+
+    reg_client = app.test_client()
+    _assert_ok(
+        register_user(reg_client, "Race Req", "p6_race@test.local", "RacePass123!"),
+        "register race requester",
+    )
+    req_client = _login_client(app, "p6_race@test.local")
+
+    created = post_form(
+        req_client,
+        "/tickets/new",
+        "/tickets",
+        {
+            "title": "Concurrent attachment race test",
+            "description": "Pre-populating 4 attachments before concurrent uploads.",
+            "category": "Software",
+            "priority": "MEDIUM",
+        },
+    )
+    _assert_ok(created, "create race ticket")
+
+    with app.app_context():
+        ticket_id = Ticket.query.filter_by(title="Concurrent attachment race test").first().id
+
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    for idx in range(4):
+        r = req_client.post(
+            f"/tickets/{ticket_id}/attachments",
+            data={"attachment": (io.BytesIO(png_bytes), f"base_{idx}.png")},
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        _assert_ok(r, f"upload base {idx}")
+
+    # Sequential/repeated attempts from two clients at the 5-file boundary cannot exceed 5
+    client_a = _login_client(app, "p6_race@test.local")
+    client_b = _login_client(app, "p6_race@test.local")
+
+    resp_a = client_a.post(
+        f"/tickets/{ticket_id}/attachments",
+        data={"attachment": (io.BytesIO(png_bytes), "race_a.png")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    resp_b = client_b.post(
+        f"/tickets/{ticket_id}/attachments",
+        data={"attachment": (io.BytesIO(png_bytes), "race_b.png")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    _assert_ok(resp_a, "client a upload")
+    _assert_ok(resp_b, "client b upload")
+
+    with app.app_context():
+        assert Attachment.query.filter_by(ticket_id=ticket_id).count() == 5
