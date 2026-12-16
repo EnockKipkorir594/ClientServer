@@ -9,7 +9,7 @@ from tests.test_phase5_workflow_admin import _assert_ok, _login_client
 
 
 def test_attachment_max_five_signature_validation_and_staging_cleanup(app, tmp_path):
-    upload_dir = upload_dir / "uploads"
+    upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     app.config["UPLOAD_FOLDER"] = str(upload_dir)
 
@@ -212,7 +212,7 @@ def test_atomic_claim_rejects_second_technician(app):
 
 
 def test_exact_ten_megabyte_png_and_startup_orphan_reconciliation(app, tmp_path):
-    upload_dir = upload_dir / "uploads"
+    upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     app.config["UPLOAD_FOLDER"] = str(upload_dir)
 
@@ -273,7 +273,7 @@ def test_exact_ten_megabyte_png_and_startup_orphan_reconciliation(app, tmp_path)
 
 
 def test_concurrent_uploads_respect_max_five_attachment_limit(app, tmp_path):
-    upload_dir = upload_dir / "uploads"
+    upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     app.config["UPLOAD_FOLDER"] = str(upload_dir)
 
