@@ -14,8 +14,15 @@ class Ticket(db.Model):
     ticket_reference = db.Column(db.String(32), unique=True, nullable=False, index=True)
     title = db.Column(db.String(200), nullable=False)
     description = db.Column(db.Text, nullable=False)
-    category = db.Column(db.String(60), nullable=False)
-    category_id = db.Column(db.Integer, db.ForeignKey("categories.id"), nullable=True)
+    category = db.Column(db.String(80), nullable=False)
+    category_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "categories.id",
+            name="fk_tickets_category_id_categories",
+        ),
+        nullable=True,
+    )
     priority = db.Column(db.String(20), nullable=False, default="MEDIUM")
     status = db.Column(db.String(20), nullable=False, default="OPEN")
     created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
@@ -23,7 +30,14 @@ class Ticket(db.Model):
     resolution = db.Column(db.Text, nullable=True)
     is_archived = db.Column(db.Boolean, nullable=False, default=False)
     archived_at = db.Column(db.DateTime(timezone=True), nullable=True)
-    archived_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    archived_by = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "users.id",
+            name="fk_tickets_archived_by_users",
+        ),
+        nullable=True,
+    )
     archive_reason = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at = db.Column(

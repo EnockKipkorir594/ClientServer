@@ -1,9 +1,10 @@
 import io
+import pytest
 from app.auth.services import create_server_session
 from app.models import Comment, ServerSession, Ticket, TicketHistory, User, db
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN
 from tests.conftest import post_form, register_user
-
+from app.services import admin_service
 
 def _assert_ok(resp, label: str):
     assert resp.status_code == 200, (
@@ -209,7 +210,10 @@ def test_admin_user_management_guards_and_updates(app):
         admin_client,
         "/admin/users",
         f"/admin/users/{req2_id}/status",
-        {"is_active": "0"},
+        {
+        "is_active": "0",
+        "reason": "Account deactivated for testing.",
+        },
     )
     _assert_ok(deactivate, "deactivate user")
     with app.app_context():

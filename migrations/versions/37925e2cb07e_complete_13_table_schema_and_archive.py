@@ -23,6 +23,12 @@ def upgrade():
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
+    op.create_index(
+        "ix_status_history_ticket_id",
+        "status_history",
+        ["ticket_id"],
+        unique=False,
+    )
     op.create_table(
         "attachments",
         sa.Column("id", sa.Integer(), primary_key=True),
@@ -34,6 +40,12 @@ def upgrade():
         sa.Column("file_size", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
+    op.create_index(
+        "ix_attachments_ticket_id",
+        "attachments",
+        ["ticket_id"],
+        unique=False,
+    )
     op.create_table(
         "ticket_access_revocations",
         sa.Column("id", sa.Integer(), primary_key=True),
@@ -43,22 +55,48 @@ def upgrade():
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=False),
     )
-
+    op.create_index(
+        "ix_ticket_access_revocations_ticket_id",
+        "ticket_access_revocations",
+        ["ticket_id"],
+        unique=False,
+    )
+    op.create_index(
+        "ix_ticket_access_revocations_user_id",
+        "ticket_access_revocations",
+        ["user_id"],
+        unique=False,
+    )
     with op.batch_alter_table("tickets", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("category_id", sa.Integer(), nullable=True))
+        batch_op.add_column(
+            sa.Column(
+                "category_id",
+                sa.Integer(),
+                sa.ForeignKey(
+                    "categories.id",
+                    name="fk_tickets_category_id_categories",
+                ),
+                nullable=True,
+            )
+        )
         batch_op.add_column(sa.Column("is_archived", sa.Boolean(), nullable=False, server_default=sa.false()))
         batch_op.add_column(sa.Column("archived_at", sa.DateTime(timezone=True), nullable=True))
-        batch_op.add_column(sa.Column("archived_by", sa.Integer(), nullable=True))
+        batch_op.add_column(
+            sa.Column(
+                "archived_by",
+                sa.Integer(),
+                sa.ForeignKey(
+                    "users.id",
+                    name="fk_tickets_archived_by_users",
+                ),
+                nullable=True,
+            )
+        )
         batch_op.add_column(sa.Column("archive_reason", sa.Text(), nullable=True))
 
-    with op.batch_alter_table("notifications", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("read_at", sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade():
-    with op.batch_alter_table("notifications", schema=None) as batch_op:
-        batch_op.drop_column("read_at")
-
     with op.batch_alter_table("tickets", schema=None) as batch_op:
         batch_op.drop_column("archive_reason")
         batch_op.drop_column("archived_by")

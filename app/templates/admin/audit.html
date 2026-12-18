@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+
+{% block title %}Audit Logs — IT Help Desk{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h1 class="h4 mb-1">Audit Logs</h1>
+    <p class="text-muted small mb-0">
+      Review administrative and system activity. Records are read-only.
+    </p>
+  </div>
+
+  <a class="btn btn-outline-dark"
+     href="{{ url_for('admin.users_list') }}">
+    User Management
+  </a>
+</div>
+
+<div class="bg-white border rounded-3 p-3 mb-4">
+  <h2 class="h6 mb-3">Filter Audit Events</h2>
+
+  <form method="get" action="{{ url_for('admin.audit_list') }}">
+    <div class="row g-3">
+      <div class="col-md-3">
+        <label class="form-label" for="action">Event</label>
+        <select class="form-select" id="action" name="action">
+          <option value="">All events</option>
+          {% for action in actions %}
+            <option value="{{ action }}"
+              {% if filters.action == action %}selected{% endif %}>
+              {{ action }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label" for="actor">Actor</label>
+        <select class="form-select" id="actor" name="actor">
+          <option value="">All actors</option>
+          <option value="SYSTEM"
+            {% if filters.actor == "SYSTEM" %}selected{% endif %}>
+            SYSTEM
+          </option>
+          {% for user in users %}
+            <option value="{{ user.id }}"
+              {% if filters.actor == user.id|string %}selected{% endif %}>
+              {{ user.full_name }} ({{ user.email }})
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-2">
+        <label class="form-label" for="target_type">Target type</label>
+        <select class="form-select" id="target_type" name="target_type">
+          <option value="">All targets</option>
+          {% for target in target_types %}
+            <option value="{{ target }}"
+              {% if filters.target_type == target %}selected{% endif %}>
+              {{ target }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-2">
+        <label class="form-label" for="target_id">Target ID</label>
+        <input class="form-control"
+               id="target_id"
+               name="target_id"
+               type="number"
+               min="1"
+               value="{{ filters.target_id }}">
+      </div>
+
+      <div class="col-md-2">
+        <label class="form-label" for="date_from">From</label>
+        <input class="form-control"
+               id="date_from"
+               name="date_from"
+               type="date"
+               value="{{ filters.date_from }}">
+      </div>
+
+      <div class="col-md-2">
+        <label class="form-label" for="date_to">To</label>
+        <input class="form-control"
+               id="date_to"
+               name="date_to"
+               type="date"
+               value="{{ filters.date_to }}">
+      </div>
+    </div>
+
+    <div class="d-flex gap-2 mt-3">
+      <button class="btn btn-primary" type="submit">Apply Filters</button>
+      <a class="btn btn-outline-secondary"
+         href="{{ url_for('admin.audit_list') }}">
+        Clear
+      </a>
+    </div>
+  </form>
+</div>
+
+<div class="bg-white border rounded-3 p-3">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="h6 mb-0">Recorded Events</h2>
+    <span class="small text-muted">
+      {{ pagination.total }} total records
+    </span>
+  </div>
+
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead class="table-light">
+        <tr>
+          <th>Timestamp</th>
+          <th>Actor</th>
+          <th>Event</th>
+          <th>Target</th>
+          <th>Reason / Details</th>
+          <th>Changes</th>
+        </tr>
+      </thead>
+
+      <tbody>
+        {% for event in pagination.items %}
+          <tr>
+            <td class="small text-nowrap">
+              {{ event.created_at.strftime("%Y-%m-%d %H:%M:%S") }}
+            </td>
+
+            <td>
+              {% if event.actor_type == "SYSTEM" %}
+                <span class="badge bg-secondary">SYSTEM</span>
+              {% else %}
+                <div class="small">
+                  {{ actor_names.get(event.actor_id, "User #" ~ event.actor_id) }}
+                </div>
+              {% endif %}
+            </td>
+
+            <td>
+              <span class="badge bg-primary">{{ event.action }}</span>
+            </td>
+
+            <td class="small">
+              {% if event.target_type %}
+                {{ event.target_type }} #{{ event.target_id or "—" }}
+              {% else %}
+                —
+              {% endif %}
+            </td>
+
+            <td class="small" style="min-width: 180px;">
+              {{ event.reason or event.details or "—" }}
+            </td>
+
+            <td>
+              {% if event.old_values or event.new_values %}
+                <details>
+                  <summary class="small text-primary">View changes</summary>
+
+                  <div class="small mt-2">
+                    <strong>Previous values</strong>
+                    <pre class="bg-light border rounded p-2">{{ event.old_values | tojson(indent=2) if event.old_values else "None" }}</pre>
+
+                    <strong>New values</strong>
+                    <pre class="bg-light border rounded p-2">{{ event.new_values | tojson(indent=2) if event.new_values else "None" }}</pre>
+                  </div>
+                </details>
+              {% else %}
+                <span class="text-muted small">No structured changes</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr>
+            <td colspan="6" class="text-center text-muted py-4">
+              No audit records match the selected filters.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if pagination.pages > 1 %}
+    <nav aria-label="Audit pagination">
+      <ul class="pagination pagination-sm justify-content-between mb-0">
+        <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
+          {% if pagination.has_prev %}
+            <a class="page-link"
+               href="{{ url_for('admin.audit_list',
+                 page=pagination.prev_num,
+                 action=filters.action,
+                 actor=filters.actor,
+                 target_type=filters.target_type,
+                 target_id=filters.target_id,
+                 date_from=filters.date_from,
+                 date_to=filters.date_to) }}">
+              Previous
+            </a>
+          {% else %}
+            <span class="page-link">Previous</span>
+          {% endif %}
+        </li>
+
+        <li class="page-item disabled">
+          <span class="page-link">
+            Page {{ pagination.page }} of {{ pagination.pages }}
+          </span>
+        </li>
+
+        <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
+          {% if pagination.has_next %}
+            <a class="page-link"
+               href="{{ url_for('admin.audit_list',
+                 page=pagination.next_num,
+                 action=filters.action,
+                 actor=filters.actor,
+                 target_type=filters.target_type,
+                 target_id=filters.target_id,
+                 date_from=filters.date_from,
+                 date_to=filters.date_to) }}">
+              Next
+            </a>
+          {% else %}
+            <span class="page-link">Next</span>
+          {% endif %}
+        </li>
+      </ul>
+    </nav>
+  {% endif %}
+</div>
+{% endblock %}

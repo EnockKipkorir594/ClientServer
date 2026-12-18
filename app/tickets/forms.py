@@ -1,14 +1,3 @@
-CATEGORIES = (
-    "Hardware",
-    "Software",
-    "Network and Connectivity",
-    "Accounts and Access",
-    "Email and Collaboration",
-    "Printers and Peripherals",
-    "Security and Malware",
-    "Other",
-)
-
 PRIORITIES = ("LOW", "MEDIUM", "HIGH", "URGENT")
 
 STATUSES = ("OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED")
@@ -32,8 +21,10 @@ def validate_ticket_creation_payload(
         return None, "Ticket title must be 200 characters or fewer."
     if len(clean_description) < 10:
         return None, "Ticket description must be at least 10 characters long."
-    if clean_category not in CATEGORIES:
+    if not clean_category:
         return None, "Invalid ticket category selected."
+    if len(clean_category) > 80:
+        return None, "Ticket category cannot exceed 80 characters."
 
     return {
         "title": clean_title,
@@ -59,9 +50,7 @@ def normalize_ticket_filters(
     if clean_priority not in PRIORITIES:
         clean_priority = None
 
-    clean_category = (category or "").strip()
-    if clean_category not in CATEGORIES:
-        clean_category = None
+    clean_category = (category or "").strip() or None
 
     clean_q = (query_text or "").strip() or None
 

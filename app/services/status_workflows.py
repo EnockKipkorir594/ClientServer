@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from app.extensions import db
 from app.models import (
     AssignmentHistory,
-    AuditLog,
     Notification,
     Resolution,
     ResolutionResponse,
@@ -12,6 +11,7 @@ from app.models import (
     TicketHistory,
     User,
 )
+from app.services.audit_service import record_audit_event
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN, ROLE_USER
 
 
@@ -122,14 +122,24 @@ def claim_ticket(ticket: Ticket, technician: User) -> tuple[bool, str]:
         new_value="IN_PROGRESS",
         explanation=f"Claimed by {technician.full_name}",
     )
-    db.session.add(
-        AuditLog(
-            actor_id=technician.id,
-            action="TICKET_CLAIMED",
-            target_type="Ticket",
-            target_id=ticket.id,
-            details=f"Assigned to technician {technician.id}; status OPEN -> IN_PROGRESS",
-        )
+    record_audit_event(
+        action="TICKET_CLAIMED",
+        actor=technician,
+        target_type="Ticket",
+        target_id=ticket.id,
+        old_values={
+            "assigned_to": None,
+            "status": "OPEN",
+        },
+        new_values={
+            "assigned_to": technician.id,
+            "status": "IN_PROGRESS",
+        },
+        reason=f"Claimed by {technician.full_name}",
+        details=(
+            f"Assigned to technician {technician.id}; "
+            "status OPEN -> IN_PROGRESS"
+        ),
     )
     _notify(
         ticket.created_by,
@@ -208,14 +218,15 @@ def assign_ticket(
             new_value=ticket.status,
             explanation="Started automatically upon assignment",
         )
-    db.session.add(
-        AuditLog(
-            actor_id=admin.id,
-            action="TICKET_ASSIGNED",
-            target_type="Ticket",
-            target_id=ticket.id,
-            details=f"From={prev_val} To=TECHNICIAN:{tech.id} Status={ticket.status}",
-        )
+    record_audit_event(
+        action="TICKET_ASSIGNED",
+        actor=admin,
+        target_type="Ticket",
+        target_id=ticket.id,
+        old_values={"assigned_to": prev_tech_id, "status": old_status},
+        new_values={"assigned_to": tech.id, "status": ticket.status},
+        reason=cleaned_reason or f"Assigned to {tech.full_name}",
+        details=f"From={prev_val} To=TECHNICIAN:{tech.id} Status={ticket.status}",
     )
     _notify(tech.id, ticket.id, f"Ticket {ticket.ticket_reference} was assigned to you.")
     _notify(
@@ -283,14 +294,15 @@ def reopen_closed_ticket(
         new_value="OPEN",
         explanation=cleaned_reason,
     )
-    db.session.add(
-        AuditLog(
-            actor_id=admin.id,
-            action="TICKET_REOPENED",
-            target_type="Ticket",
-            target_id=ticket.id,
-            details=cleaned_reason,
-        )
+    record_audit_event(
+        action="TICKET_REOPENED",
+        actor=admin,
+        target_type="Ticket",
+        target_id=ticket.id,
+        old_values={"status": "CLOSED", "assigned_to": prev_tech_id},
+        new_values={"status": "OPEN", "assigned_to": None},
+        reason=cleaned_reason,
+        details=cleaned_reason,
     )
     _notify(
         ticket.created_by,
@@ -333,14 +345,15 @@ def archive_ticket(
         new_value="ARCHIVED",
         explanation=cleaned_reason,
     )
-    db.session.add(
-        AuditLog(
-            actor_id=admin.id,
-            action="TICKET_ARCHIVED",
-            target_type="Ticket",
-            target_id=ticket.id,
-            details=cleaned_reason,
-        )
+    record_audit_event(
+        action="TICKET_ARCHIVED",
+        actor=admin,
+        target_type="Ticket",
+        target_id=ticket.id,
+        old_values={"is_archived": False},
+        new_values={"is_archived": True},
+        reason=cleaned_reason,
+        details=cleaned_reason,
     )
     db.session.commit()
     return True, "Ticket archived."
@@ -370,14 +383,15 @@ def restore_ticket(
         new_value="ACTIVE",
         explanation=cleaned_reason,
     )
-    db.session.add(
-        AuditLog(
-            actor_id=admin.id,
-            action="TICKET_RESTORED",
-            target_type="Ticket",
-            target_id=ticket.id,
-            details=cleaned_reason,
-        )
+    record_audit_event(
+        action="TICKET_RESTORED",
+        actor=admin,
+        target_type="Ticket",
+        target_id=ticket.id,
+        old_values={"is_archived": True},
+        new_values={"is_archived": False},
+        reason=cleaned_reason,
+        details=cleaned_reason,
     )
     db.session.commit()
     return True, "Ticket restored from archive."
@@ -442,14 +456,15 @@ def update_ticket_status(
         new_value=ticket.status,
         explanation=detail,
     )
-    db.session.add(
-        AuditLog(
-            actor_id=actor.id,
-            action="TICKET_STATUS_UPDATED",
-            target_type="Ticket",
-            target_id=ticket.id,
-            details=f"{old_status} -> {ticket.status}",
-        )
+    record_audit_event(
+        action="TICKET_STATUS_UPDATED",
+        actor=actor,
+        target_type="Ticket",
+        target_id=ticket.id,
+        old_values={"status": old_status},
+        new_values={"status": ticket.status},
+        reason=detail,
+        details=f"{old_status} -> {ticket.status}",
     )
     _notify(
         ticket.created_by,
@@ -561,14 +576,26 @@ def process_resolution_decision(
             )
         )
 
-    db.session.add(
-        AuditLog(
-            actor_id=requester.id,
-            action="RESOLUTION_DECISION",
-            target_type="Ticket",
-            target_id=ticket.id,
-            details=f"Decision={decision.upper()} -> {ticket.status}",
-        )
+    record_audit_event(
+        action="RESOLUTION_DECISION",
+        actor=requester,
+        target_type="Ticket",
+        target_id=ticket.id,
+        old_values={
+            "status": "RESOLVED",
+            "assigned_to": prev_tech_id,
+        },
+        new_values={
+            "status": ticket.status,
+            "assigned_to": ticket.assigned_to,
+            "decision": decision.upper(),
+        },
+        reason=cleaned_explanation or (
+            "Resolution confirmed by requester"
+            if decision == "confirm"
+            else None
+        ),
+        details=f"Decision={decision.upper()} -> {ticket.status}",
     )
     _notify(
         prev_tech_id,

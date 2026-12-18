@@ -5,7 +5,7 @@ from werkzeug.security import generate_password_hash
 
 from app import create_app
 from app.config import Config
-from app.models import db, User
+from app.models import Category, db, User
 
 
 class TestConfig(Config):
@@ -24,6 +24,23 @@ def app(tmp_path):
 
     with flask_app.app_context():
         db.create_all()
+
+        category_names = (
+            "Hardware",
+            "Software",
+            "Network and Connectivity",
+            "Accounts and Access",
+            "Email and Collaboration",
+            "Printers and Peripherals",
+            "Security and Malware",
+            "Other",
+        )
+
+        db.session.add_all(
+            Category(name=name, is_active=True)
+            for name in category_names
+        )
+        db.session.commit()
 
         test_users = [
             User(
@@ -68,8 +85,7 @@ def extract_csrf_token(html: str) -> str:
     start = html.find(marker)
 
     if start == -1:
-        return 
-
+        return
     start += len(marker)
     end = html.find('"', start)
 
