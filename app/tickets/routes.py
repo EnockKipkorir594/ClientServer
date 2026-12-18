@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from flask import Blueprint, current_app, flash, g, redirect, render_template, request, send_from_directory, url_for
@@ -345,6 +346,19 @@ def reconcile_attachment_storage(app) -> None:
                 entry.unlink(missing_ok=True)
 
 
+_TICKET_UPLOAD_LOCKS_GUARD = Lock()
+_TICKET_UPLOAD_LOCKS: dict[int, Lock] = {}
+
+
+def _ticket_upload_lock(ticket_id: int) -> Lock:
+    with _TICKET_UPLOAD_LOCKS_GUARD:
+        lock = _TICKET_UPLOAD_LOCKS.get(ticket_id)
+        if lock is None:
+            lock = Lock()
+            _TICKET_UPLOAD_LOCKS[ticket_id] = lock
+        return lock
+
+
 @tickets_bp.post("/<int:ticket_id>/attachments")
 @login_required
 def upload_attachment_post(ticket_id: int):
@@ -386,35 +400,34 @@ def upload_attachment_post(ticket_id: int):
             flash("Uploaded file content does not match its declared format.", "error")
             return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
-        locked_ticket = (
-            db.session.query(Ticket)
-            .filter(Ticket.id == ticket.id)
-            .with_for_update()
-            .one_or_none()
-        )
-        if locked_ticket is None:
-            staged_path.unlink(missing_ok=True)
-            flash("Ticket not found.", "error")
-            return redirect(url_for("tickets.tickets_list"))
+        with _ticket_upload_lock(ticket.id):
+            query = db.session.query(Ticket).filter(Ticket.id == ticket.id)
+            if db.engine.dialect.name != "sqlite":
+                query = query.with_for_update()
+            locked_ticket = query.one_or_none()
+            if locked_ticket is None:
+                staged_path.unlink(missing_ok=True)
+                flash("Ticket not found.", "error")
+                return redirect(url_for("tickets.tickets_list"))
 
-        max_files = int(current_app.config.get("MAX_ATTACHMENTS_PER_TICKET", 5))
-        current_count = Attachment.query.filter_by(ticket_id=locked_ticket.id).count()
-        if current_count >= max_files:
-            staged_path.unlink(missing_ok=True)
-            flash(f"Maximum of {max_files} attachments per ticket reached.", "error")
-            return redirect(url_for("tickets.ticket_detail", ticket_id=locked_ticket.id))
+            max_files = int(current_app.config.get("MAX_ATTACHMENTS_PER_TICKET", 5))
+            current_count = Attachment.query.filter_by(ticket_id=locked_ticket.id).count()
+            if current_count >= max_files:
+                staged_path.unlink(missing_ok=True)
+                flash(f"Maximum of {max_files} attachments per ticket reached.", "error")
+                return redirect(url_for("tickets.ticket_detail", ticket_id=locked_ticket.id))
 
-        staged_path.replace(final_path)
-        record = Attachment(
-            ticket_id=locked_ticket.id,
-            uploaded_by=g.current_user.id,
-            filename=safe_name,
-            storage_path=final_name,
-            content_type=upload.mimetype,
-            file_size=file_size,
-        )
-        db.session.add(record)
-        db.session.commit()
+            staged_path.replace(final_path)
+            record = Attachment(
+                ticket_id=locked_ticket.id,
+                uploaded_by=g.current_user.id,
+                filename=safe_name,
+                storage_path=final_name,
+                content_type=upload.mimetype,
+                file_size=file_size,
+            )
+            db.session.add(record)
+            db.session.commit()
     except Exception:
         staged_path.unlink(missing_ok=True)
         final_path.unlink(missing_ok=True)

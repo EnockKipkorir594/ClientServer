@@ -310,24 +310,26 @@ def test_concurrent_uploads_respect_max_five_attachment_limit(app, tmp_path):
         )
         _assert_ok(r, f"upload base {idx}")
 
-    # Sequential/repeated attempts from two clients at the 5-file boundary cannot exceed 5
-    client_a = _login_client(app, "p6_race@test.local")
-    client_b = _login_client(app, "p6_race@test.local")
+    from concurrent.futures import Barrier, ThreadPoolExecutor
 
-    resp_a = client_a.post(
-        f"/tickets/{ticket_id}/attachments",
-        data={"attachment": (io.BytesIO(png_bytes), "race_a.png")},
-        content_type="multipart/form-data",
-        follow_redirects=True,
-    )
-    resp_b = client_b.post(
-        f"/tickets/{ticket_id}/attachments",
-        data={"attachment": (io.BytesIO(png_bytes), "race_b.png")},
-        content_type="multipart/form-data",
-        follow_redirects=True,
-    )
-    _assert_ok(resp_a, "client a upload")
-    _assert_ok(resp_b, "client b upload")
+    clients = [_login_client(app, "p6_race@test.local") for _ in range(4)]
+    barrier = Barrier(len(clients))
+
+    def _upload_worker(idx: int):
+        client = clients[idx]
+        barrier.wait()
+        return client.post(
+            f"/tickets/{ticket_id}/attachments",
+            data={"attachment": (io.BytesIO(png_bytes), f"race_{idx}.png")},
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+        responses = list(pool.map(_upload_worker, range(len(clients))))
+
+    for idx, resp in enumerate(responses):
+        _assert_ok(resp, f"concurrent upload {idx}")
 
     with app.app_context():
         assert Attachment.query.filter_by(ticket_id=ticket_id).count() == 5
