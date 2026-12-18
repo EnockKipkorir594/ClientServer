@@ -310,7 +310,8 @@ def test_concurrent_uploads_respect_max_five_attachment_limit(app, tmp_path):
         )
         _assert_ok(r, f"upload base {idx}")
 
-    from concurrent.futures import Barrier, ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
 
     clients = [_login_client(app, "p6_race@test.local") for _ in range(4)]
     barrier = Barrier(len(clients))
