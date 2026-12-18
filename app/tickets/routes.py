@@ -6,14 +6,15 @@ from flask import Blueprint, current_app, flash, g, redirect, render_template, r
 from werkzeug.utils import secure_filename
 from app.models.ticket import utc_now
 
+from app.communications.services import (
+    add_comment,
+    can_comment_on_ticket,
+    visible_comments_for_user,
+)
 from app.extensions import db
 from app.models import (
-    AssignmentHistory,
     Category,
-    Comment,
-    Notification,
     Ticket,
-    TicketAccessRevocation,
     User,
 )
 from app.models.attachment import Attachment
@@ -44,54 +45,11 @@ tickets_bp = Blueprint("tickets", __name__, url_prefix="/tickets")
 
 
 def _can_comment(user: User, ticket: Ticket) -> bool:
-    if not user or not getattr(user, "is_active", False):
-        return False
-
-    if ticket.status == "CLOSED" or getattr(ticket, "is_archived", False):
-        return False
-
-    if user.role == ROLE_ADMIN:
-        return True
-
-    if user.role == ROLE_USER:
-        return can_view_ticket(user, ticket)
-
-    if user.role != ROLE_TECHNICIAN:
-        return False
-
-    # Current assignment always permits commenting.
-    if ticket.assigned_to == user.id:
-        return True
-
-    # A technician without a persisted ticket cannot have retained access.
-    if ticket.id is None:
-        return False
-
-    # Revocation blocks retained access.
-    if (
-        TicketAccessRevocation.query
-        .filter_by(ticket_id=ticket.id, user_id=user.id)
-        .first()
-        is not None
-    ):
-        return False
-
-    # Former technicians retain commenting access through assignment history.
-    return (
-        AssignmentHistory.query
-        .filter_by(
-            ticket_id=ticket.id,
-            from_technician_id=user.id,
-        )
-        .first()
-        is not None
-    )
+    return can_comment_on_ticket(user, ticket)
 
 
 def _visible_comments_for(user: User, ticket: Ticket):
-    if user.role == ROLE_USER:
-        return [c for c in ticket.comments if (c.visibility or "PUBLIC") == "PUBLIC"]
-    return list(ticket.comments)
+    return visible_comments_for_user(user, ticket)
 
 
 @tickets_bp.get("")
@@ -206,96 +164,16 @@ def ticket_detail(ticket_id: int):
 @login_required
 def add_comment_post(ticket_id: int):
     ticket = db.get_or_404(Ticket, ticket_id)
-    if not _can_comment(g.current_user, ticket):
-        flash("You are not authorized to comment on this ticket.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    body = (request.form.get("comment") or "").strip()
-    if not body:
-        flash("Comment cannot be empty.", "error")
-        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
-
-    raw_vis = (request.form.get("visibility") or "PUBLIC").strip().upper()
-    if g.current_user.role == ROLE_USER:
-        visibility = "PUBLIC"
-    else:
-        visibility = raw_vis if raw_vis in ("PUBLIC", "INTERNAL") else "PUBLIC"
-
-    comment = Comment(
-        ticket_id=ticket.id,
-        user_id=g.current_user.id,
-        comment=body,
-        visibility=visibility,
+    _, error = add_comment(
+        ticket=ticket,
+        author=g.current_user,
+        body=request.form.get("comment", ""),
+        raw_visibility=request.form.get("visibility", "PUBLIC"),
     )
-    db.session.add(comment)
-    recipient_ids: set[int] = set()
-    if visibility == "PUBLIC":
-        if ticket.created_by != g.current_user.id:
-            recipient_ids.add(ticket.created_by)
-        if ticket.assigned_to and ticket.assigned_to != g.current_user.id:
-            recipient_ids.add(ticket.assigned_to)
-        previous_technician_ids = {
-            row[0]
-            for row in (
-                db.session.query(AssignmentHistory.from_technician_id)
-                .filter(
-                    AssignmentHistory.ticket_id == ticket.id,
-                    AssignmentHistory.from_technician_id.isnot(None),
-                )
-                .distinct()
-                .all()
-            )
-        }
-
-        revoked_technician_ids = {
-            row[0]
-            for row in (
-                db.session.query(TicketAccessRevocation.user_id)
-                .filter_by(ticket_id=ticket.id)
-                .all()
-            )
-        }
-
-        eligible_retained_ids = (
-            previous_technician_ids - revoked_technician_ids
-        )
-
-        active_retained_technician_ids = {
-            row[0]
-            for row in (
-                db.session.query(User.id)
-                .filter(
-                    User.id.in_(eligible_retained_ids),
-                    User.role == ROLE_TECHNICIAN,
-                    User.is_active.is_(True),
-                )
-                .all()
-            )
-        } if eligible_retained_ids else set()
-
-        for technician_id in active_retained_technician_ids:
-            if (
-                technician_id != g.current_user.id
-                and technician_id != ticket.assigned_to
-            ):
-                recipient_ids.add(technician_id)
-    elif visibility == "INTERNAL":
-        if ticket.assigned_to and ticket.assigned_to != g.current_user.id:
-            recipient_ids.add(ticket.assigned_to)
-        for admin_user in User.query.filter_by(role=ROLE_ADMIN, is_active=True).all():
-            if admin_user.id != g.current_user.id:
-                recipient_ids.add(admin_user.id)
-
-    for uid in recipient_ids:
-        db.session.add(
-            Notification(
-                user_id=uid,
-                ticket_id=ticket.id,
-                message=f"New {visibility.lower()} comment on ticket {ticket.ticket_reference}.",
-            )
-        )
-    db.session.commit()
-    flash("Comment added.", "success")
+    if error:
+        flash(error, "error")
+    else:
+        flash("Comment added.", "success")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
 

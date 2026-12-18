@@ -21,6 +21,11 @@
 
       <div class="navbar-nav ms-auto">
         {% if g.current_user %}
+          <a class="nav-link me-2" href="{{ url_for('notifications.list_notifications') }}">
+            Notifications{% if unread_notification_count %}
+              <span class="badge rounded-pill bg-danger ms-1">{{ unread_notification_count }}</span>
+            {% endif %}
+          </a>
           <span class="navbar-text text-light me-3">
             {{ g.current_user.full_name }}
             ({{ g.current_user.role }})

@@ -64,7 +64,22 @@ def assert_migrated_to_head():
         text("SELECT version_num FROM alembic_version")
     ).scalar_one()
 
-    assert revision == "c4e81b7a2d90"
+    assert revision == "d7f3a9c2e1b4"
+
+    notification_columns = {
+        column["name"]
+        for column in inspect(db.engine).get_columns("notifications")
+    }
+    assert {"notification_type", "read_at"}.issubset(notification_columns)
+
+    notification_indexes = {
+        index["name"]
+        for index in inspect(db.engine).get_indexes("notifications")
+    }
+    assert {
+        "ix_notifications_user_id",
+        "ix_notifications_user_is_read",
+    }.issubset(notification_indexes)
 
     expected_categories = {
         "Hardware",

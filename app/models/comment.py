@@ -17,5 +17,12 @@ class Comment(db.Model):
     visibility = db.Column(db.String(20), nullable=False, default="PUBLIC")
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
 
+    __table_args__ = (
+        db.CheckConstraint(
+            "visibility IN ('PUBLIC', 'INTERNAL')",
+            name="ck_comments_visibility",
+        ),
+    )
+
     ticket = db.relationship("Ticket", back_populates="comments")
     author = db.relationship("User", lazy=True)
