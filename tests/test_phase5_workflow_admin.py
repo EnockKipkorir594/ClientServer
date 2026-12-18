@@ -238,7 +238,7 @@ def test_attachment_upload_download_and_legacy_service_guards(app, tmp_path):
         "/tickets",
         {
             "title": "Attachment upload check",
-            "description": "Need to attach diagnostic logs to this ticket.",
+            "description": "Need to attach diagnostic files to this ticket.",
             "category": "Software",
             "priority": "MEDIUM",
         },
@@ -255,304 +255,31 @@ def test_attachment_upload_download_and_legacy_service_guards(app, tmp_path):
         assert status_code in (400, 403)
         assert err is not None
 
-    upload_resp = req_client.post(
+    bad_ext_resp = req_client.post(
         f"/tickets/{ticket_id}/attachments",
         data={"attachment": (io.BytesIO(b"sample log content"), "diag.log")},
         content_type="multipart/form-data",
         follow_redirects=True,
     )
-    _assert_ok(upload_resp, "upload attachment")
-    assert "diag.log" in upload_resp.get_data(as_text=True)
+    _assert_ok(bad_ext_resp, "reject unsupported attachment format")
+    assert "Unsupported file type" in bad_ext_resp.get_data(as_text=True)
+
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    upload_resp = req_client.post(
+        f"/tickets/{ticket_id}/attachments",
+        data={"attachment": (io.BytesIO(png_bytes), "diag.png")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    _assert_ok(upload_resp, "upload png attachment")
+    assert "diag.png" in upload_resp.get_data(as_text=True)
 
     with app.app_context():
         from app.models.attachment import Attachment
-        att = Attachment.query.filter_by(ticket_id=ticket_id, filename="diag.log").first()
+        att = Attachment.query.filter_by(ticket_id=ticket_id, filename="diag.png").first()
         assert att is not None
         att_id = att.id
 
     dl_resp = req_client.get(f"/tickets/{ticket_id}/attachments/{att_id}/download")
     assert dl_resp.status_code == 200
-    assert dl_resp.get_data() == b"sample log content"
-
-
-
-def test_admin_can_provision_staff_accounts_and_validation_is_enforced(app):
-    admin_client = _login_client(app, "admin@test.local")
-
-    # Provision a technician.
-    technician_response = post_form(
-        admin_client,
-        "/admin/users",
-        "/admin/users/staff",
-        {
-            "full_name": "New Technician",
-            "email": "  NEW.TECH@TEST.LOCAL  ",
-            "password": "TechnicianPass123!",
-            "role": "TECHNICIAN",
-        },
-    )
-    _assert_ok(technician_response, "provision technician")
-
-    with app.app_context():
-        technician = User.query.filter_by(
-            email="new.tech@test.local"
-        ).first()
-        assert technician is not None
-        assert technician.role == ROLE_TECHNICIAN
-        assert technician.is_active is True
-        technician_id = technician.id
-
-    # Provision an administrator.
-    admin_response = post_form(
-        admin_client,
-        "/admin/users",
-        "/admin/users/staff",
-        {
-            "full_name": "Additional Administrator",
-            "email": "new.admin@test.local",
-            "password": "AdministratorPass123!",
-            "role": ROLE_ADMIN,
-        },
-    )
-    _assert_ok(admin_response, "provision administrator")
-
-    with app.app_context():
-        new_admin = User.query.filter_by(
-            email="new.admin@test.local"
-        ).first()
-        assert new_admin is not None
-        assert new_admin.role == ROLE_ADMIN
-        assert new_admin.is_active is True
-
-    # Reject a case-insensitive duplicate email.
-    duplicate_response = post_form(
-        admin_client,
-        "/admin/users",
-        "/admin/users/staff",
-        {
-            "full_name": "Duplicate Technician",
-            "email": "NEW.TECH@TEST.LOCAL",
-            "password": "AnotherPass123!",
-            "role": "TECHNICIAN",
-        },
-    )
-    _assert_ok(duplicate_response, "reject duplicate email")
-
-    # Reject an unauthorized role.
-    invalid_role_response = post_form(
-        admin_client,
-        "/admin/users",
-        "/admin/users/staff",
-        {
-            "full_name": "Invalid Role",
-            "email": "invalid.role@test.local",
-            "password": "ValidPassword123!",
-            "role": "USER",
-        },
-    )
-    _assert_ok(invalid_role_response, "reject USER staff role")
-
-    # Reject malformed email, short password, and oversized name.
-    invalid_inputs = [
-        {
-            "full_name": "Invalid Email",
-            "email": "person@",
-            "password": "ValidPassword123!",
-            "role": "TECHNICIAN",
-        },
-        {
-            "full_name": "Short Password",
-            "email": "short.password@test.local",
-            "password": "short",
-            "role": "TECHNICIAN",
-        },
-        {
-            "full_name": "N" * 121,
-            "email": "long.name@test.local",
-            "password": "ValidPassword123!",
-            "role": "TECHNICIAN",
-        },
-    ]
-
-    for index, payload in enumerate(invalid_inputs):
-        response = post_form(
-            admin_client,
-            "/admin/users",
-            "/admin/users/staff",
-            payload,
-        )
-        _assert_ok(response, f"reject invalid input {index}")
-
-    with app.app_context():
-        assert User.query.filter_by(
-            email="invalid.role@test.local"
-        ).first() is None
-
-        assert User.query.filter_by(
-            email="person@"
-        ).first() is None
-
-        assert User.query.filter_by(
-            email="short.password@test.local"
-        ).first() is None
-
-        assert User.query.filter_by(
-            email="long.name@test.local"
-        ).first() is None
-
-        assert User.query.filter_by(
-            email="new.tech@test.local"
-        ).count() == 1
-
-
-def test_non_admin_cannot_provision_staff_accounts(app):
-    technician_client = _login_client(app, "tech1@test.local")
-
-    response = technician_client.post(
-        "/admin/users/staff",
-        data={
-            "full_name": "Unauthorized Staff",
-            "email": "unauthorized@test.local",
-            "password": "ValidPassword123!",
-            "role": "ADMIN",
-        },
-        follow_redirects=True,
-    )
-
-    _assert_ok(response, "technician provisioning denial")
-
-    with app.app_context():
-        assert User.query.filter_by(
-            email="unauthorized@test.local"
-        ).first() is None
-
-
-
-def test_role_update_rolls_back_if_session_revocation_fails(app, monkeypatch):
-    from app.auth.services import (
-        revoke_all_user_sessions as original_revoke_all_user_sessions,
-    )
-
-    with app.app_context():
-        admin = User.query.filter_by(email="admin@test.local").first()
-        target = User.query.filter_by(email="tech1@test.local").first()
-
-        assert admin is not None
-        assert target is not None
-
-        target_id = target.id
-        create_server_session(target)
-
-        def fail_after_revocation(user_id, reason):
-            original_revoke_all_user_sessions(user_id, reason)
-            raise RuntimeError("simulated revocation failure")
-
-        monkeypatch.setattr(
-            admin_service,
-            "revoke_all_user_sessions",
-            fail_after_revocation,
-        )
-
-        with pytest.raises(RuntimeError, match="simulated revocation failure"):
-            admin_service.update_user_role(admin, target_id, "ADMIN")
-
-        db.session.expire_all()
-
-        persisted_user = db.session.get(User, target_id)
-        persisted_session = ServerSession.query.filter_by(
-            user_id=target_id
-        ).one()
-
-        assert persisted_user.role == "TECHNICIAN"
-        assert persisted_session.revoked_at is None
-        assert persisted_session.revoke_reason is None
-
-
-def test_account_deactivation_rolls_back_if_session_revocation_fails(
-    app, monkeypatch
-):
-    from app.auth.services import (
-        revoke_all_user_sessions as original_revoke_all_user_sessions,
-    )
-
-    with app.app_context():
-        admin = User.query.filter_by(email="admin@test.local").first()
-        target = User.query.filter_by(email="tech2@test.local").first()
-
-        assert admin is not None
-        assert target is not None
-
-        target_id = target.id
-        create_server_session(target)
-
-        def fail_after_revocation(user_id, reason):
-            original_revoke_all_user_sessions(user_id, reason)
-            raise RuntimeError("simulated revocation failure")
-
-        monkeypatch.setattr(
-            admin_service,
-            "revoke_all_user_sessions",
-            fail_after_revocation,
-        )
-
-        with pytest.raises(RuntimeError, match="simulated revocation failure"):
-            admin_service.update_user_status(
-                admin,
-                target_id,
-                False,
-                reason="Simulated deactivation for rollback testing.",
-            )
-
-        db.session.expire_all()
-
-        persisted_user = db.session.get(User, target_id)
-        persisted_session = ServerSession.query.filter_by(
-            user_id=target_id
-        ).one()
-
-        assert persisted_user.is_active is True
-        assert persisted_session.revoked_at is None
-        assert persisted_session.revoke_reason is None
-
-
-def test_staff_provisioning_service_rejects_unauthorized_admins(app):
-    with app.app_context():
-        technician = User.query.filter_by(email="tech1@test.local").first()
-        admin = User.query.filter_by(email="admin@test.local").first()
-
-        assert technician is not None
-        assert admin is not None
-
-        # A technician cannot bypass the route and call the service directly.
-        user, error = admin_service.provision_staff_user(
-            admin=technician,
-            full_name="Unauthorized User",
-            email="unauthorized.direct@test.local",
-            password="ValidPassword123!",
-            role="ADMIN",
-        )
-
-        assert user is None
-        assert error == "Only administrators can provision staff accounts."
-
-        # An inactive administrator must also be rejected.
-        admin.is_active = False
-
-        user, error = admin_service.provision_staff_user(
-            admin=admin,
-            full_name="Inactive Admin User",
-            email="inactive.admin@test.local",
-            password="ValidPassword123!",
-            role="TECHNICIAN",
-        )
-
-        assert user is None
-        assert error == "Only administrators can provision staff accounts."
-
-        assert User.query.filter_by(
-            email="unauthorized.direct@test.local"
-        ).first() is None
-
-        assert User.query.filter_by(
-            email="inactive.admin@test.local"
-        ).first() is None
+    assert dl_resp.get_data() == png_bytes

@@ -11,3 +11,4 @@ class Notification(db.Model):
     message = db.Column(db.Text, nullable=False)
     is_read = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now)
+    read_at = db.Column(db.DateTime(timezone=True), nullable=True)

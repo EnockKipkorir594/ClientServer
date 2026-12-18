@@ -368,8 +368,8 @@ def test_retained_technician_discussion_and_attachment_access(app, tmp_path):
         f"/tickets/{ticket_id}/attachments",
         data={
             "attachment": (
-                io.BytesIO(b"retained access test file"),
-                "retained.txt",
+                io.BytesIO(b"\x89PNG\r\n\x1a\nretained access test file"),
+                "retained.png",
             )
         },
         content_type="multipart/form-data",
@@ -391,7 +391,7 @@ def test_retained_technician_discussion_and_attachment_access(app, tmp_path):
     )
 
     assert response.status_code == 200
-    assert response.data == b"retained access test file"
+    assert response.data == b"\x89PNG\r\n\x1a\nretained access test file"
 
     # Revoke retained access.
     with app.app_context():
@@ -528,8 +528,8 @@ def test_attachment_upload_updates_ticket_timestamp(app, tmp_path):
         f"/tickets/{ticket_id}/attachments",
         data={
             "attachment": (
-                io.BytesIO(b"timestamp test"),
-                "timestamp.txt",
+                io.BytesIO(b"\x89PNG\r\n\x1a\ntimestamp test"),
+                "timestamp.png",
             )
         },
         content_type="multipart/form-data",

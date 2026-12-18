@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from flask import Blueprint, current_app, flash, g, redirect, render_template, request, send_from_directory, url_for
@@ -394,15 +395,69 @@ def _attachment_upload_dir() -> Path:
     return upload_dir
 
 
-def _allowed_attachment_filename(filename: str) -> bool:
+def _attachment_ext(filename: str) -> str:
     if "." not in filename:
+        return ""
+    return filename.rsplit(".", 1)[1].lower()
+
+
+def _allowed_attachment_filename(filename: str) -> bool:
+    ext = _attachment_ext(filename)
+    if not ext:
         return False
-    ext = filename.rsplit(".", 1)[1].lower()
     allowed = current_app.config.get(
         "ALLOWED_ATTACHMENT_EXTENSIONS",
-        {"png", "jpg", "jpeg", "gif", "pdf", "txt", "log", "csv", "zip"},
+        {"pdf", "jpg", "jpeg", "png"},
     )
     return ext in {str(item).lower().lstrip(".") for item in allowed}
+
+
+def _valid_file_signature(path: Path, ext: str) -> bool:
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(16)
+    except OSError:
+        return False
+    if ext == "pdf":
+        return header.startswith(b"%PDF-")
+    if ext in ("jpg", "jpeg"):
+        return header.startswith(b"\xff\xd8\xff")
+    if ext == "png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    return False
+
+
+def reconcile_attachment_storage(app) -> None:
+    with app.app_context():
+        configured = app.config.get("UPLOAD_FOLDER")
+        upload_dir = Path(configured) if configured else (Path(app.instance_path) / "uploads")
+        if not upload_dir.exists() or not upload_dir.is_dir():
+            return
+
+        referenced = {
+            row[0]
+            for row in db.session.query(Attachment.storage_path).all()
+            if row[0]
+        }
+
+        for entry in upload_dir.iterdir():
+            if not entry.is_file():
+                continue
+            if entry.name.startswith(".tmp_") or entry.name not in referenced:
+                entry.unlink(missing_ok=True)
+
+
+_TICKET_UPLOAD_LOCKS_GUARD = Lock()
+_TICKET_UPLOAD_LOCKS: dict[int, Lock] = {}
+
+
+def _ticket_upload_lock(ticket_id: int) -> Lock:
+    with _TICKET_UPLOAD_LOCKS_GUARD:
+        lock = _TICKET_UPLOAD_LOCKS.get(ticket_id)
+        if lock is None:
+            lock = Lock()
+            _TICKET_UPLOAD_LOCKS[ticket_id] = lock
+        return lock
 
 
 @tickets_bp.post("/<int:ticket_id>/attachments")
@@ -419,33 +474,65 @@ def upload_attachment_post(ticket_id: int):
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
     safe_name = secure_filename(upload.filename)
+    ext = _attachment_ext(safe_name)
     if not safe_name or not _allowed_attachment_filename(safe_name):
-        flash("Unsupported or invalid file type.", "error")
+        flash("Unsupported file type. Allowed formats: PDF, JPG, JPEG, PNG.", "error")
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
     upload_dir = _attachment_upload_dir()
-    stored_name = f"{uuid4().hex}_{safe_name}"
-    dest_path = upload_dir / stored_name
-    upload.save(dest_path)
-
-    file_size = dest_path.stat().st_size
-
-    record = Attachment(
-        ticket_id=ticket.id,
-        uploaded_by=g.current_user.id,
-        filename=safe_name,
-        storage_path=stored_name,
-        content_type=upload.mimetype,
-        file_size=file_size,
-    )
+    staged_name = f".tmp_{uuid4().hex}_{safe_name}"
+    staged_path = upload_dir / staged_name
+    final_name = f"{uuid4().hex}_{safe_name}"
+    final_path = upload_dir / final_name
 
     try:
-        db.session.add(record)
-        ticket.updated_at = utc_now()
-        db.session.commit()
+        upload.save(staged_path)
+        file_size = staged_path.stat().st_size
+        max_file_bytes = int(
+            current_app.config.get("MAX_ATTACHMENT_SIZE_BYTES", 10 * 1024 * 1024)
+        )
+        if file_size <= 0 or file_size > max_file_bytes:
+            staged_path.unlink(missing_ok=True)
+            flash("Attachment must be non-empty and within the 10 MB limit.", "error")
+            return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+        if not _valid_file_signature(staged_path, ext):
+            staged_path.unlink(missing_ok=True)
+            flash("Uploaded file content does not match its declared format.", "error")
+            return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
+        with _ticket_upload_lock(ticket.id):
+            query = db.session.query(Ticket).filter(Ticket.id == ticket.id)
+            if db.engine.dialect.name != "sqlite":
+                query = query.with_for_update()
+            locked_ticket = query.one_or_none()
+            if locked_ticket is None:
+                staged_path.unlink(missing_ok=True)
+                flash("Ticket not found.", "error")
+                return redirect(url_for("tickets.tickets_list"))
+
+            max_files = int(current_app.config.get("MAX_ATTACHMENTS_PER_TICKET", 5))
+            current_count = Attachment.query.filter_by(ticket_id=locked_ticket.id).count()
+            if current_count >= max_files:
+                staged_path.unlink(missing_ok=True)
+                flash(f"Maximum of {max_files} attachments per ticket reached.", "error")
+                return redirect(url_for("tickets.ticket_detail", ticket_id=locked_ticket.id))
+
+            staged_path.replace(final_path)
+            record = Attachment(
+                ticket_id=locked_ticket.id,
+                uploaded_by=g.current_user.id,
+                filename=safe_name,
+                storage_path=final_name,
+                content_type=upload.mimetype,
+                file_size=file_size,
+            )
+            db.session.add(record)
+            locked_ticket.updated_at = utc_now()
+            db.session.commit()
     except Exception:
-        db.session.rollback()
-        dest_path.unlink(missing_ok=True)
+        staged_path.unlink(missing_ok=True)
+        final_path.unlink(missing_ok=True)
         raise
     flash(f"Attachment '{safe_name}' uploaded.", "success")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
