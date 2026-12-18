@@ -532,9 +532,8 @@ def upload_attachment_post(ticket_id: int):
             db.session.commit()
     except Exception:
         staged_path.unlink(missing_ok=True)
-        final_path.unlink(missing_ok=Trissing_ok=True)
+        final_path.unlink(missing_ok=True)
         raise
->>>>>>> origin/dev
     flash(f"Attachment '{safe_name}' uploaded.", "success")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
