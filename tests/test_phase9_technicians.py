@@ -391,7 +391,7 @@ def test_retained_technician_discussion_and_attachment_access(app, tmp_path):
     )
 
     assert response.status_code == 200
-    assert response.data == b"retained access test file"
+    assert response.data == b"\x89PNG\r\n\x1a\nretained access test file"
 
     # Revoke retained access.
     with app.app_context():
