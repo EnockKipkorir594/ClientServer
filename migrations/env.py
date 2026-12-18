@@ -16,12 +16,9 @@ logger = logging.getLogger('alembic.env')
 
 
 def get_engine():
-    try:
-        # this works with Flask-SQLAlchemy<3 and Alchemical
-        return current_app.extensions['migrate'].db.get_engine()
-    except (TypeError, AttributeError):
-        # this works with Flask-SQLAlchemy>=3
-        return current_app.extensions['migrate'].db.engine
+    """Return the Flask-SQLAlchemy engine for the active application."""
+
+    return current_app.extensions["migrate"].db.engine
 
 
 def get_engine_url():
@@ -72,39 +69,75 @@ def run_migrations_offline():
         context.run_migrations()
 
 
+
 def run_migrations_online():
-    """Run migrations in 'online' mode.
+    """Run migrations using an online database connection."""
 
-    In this scenario we need to create an Engine
-    and associate a connection with the context.
-
-    """
-
-    # this callback is used to prevent an auto-migration from being generated
-    # when there are no changes to the schema
-    # reference: http://alembic.zzzcomputing.com/en/latest/cookbook.html
     def process_revision_directives(context, revision, directives):
-        if getattr(config.cmd_opts, 'autogenerate', False):
+        if getattr(config.cmd_opts, "autogenerate", False):
             script = directives[0]
             if script.upgrade_ops.is_empty():
                 directives[:] = []
-                logger.info('No changes in schema detected.')
+                logger.info("No changes in schema detected.")
 
-    conf_args = current_app.extensions['migrate'].configure_args
+    conf_args = current_app.extensions["migrate"].configure_args
+
     if conf_args.get("process_revision_directives") is None:
         conf_args["process_revision_directives"] = process_revision_directives
+
+    conf_args.setdefault("render_as_batch", True)
 
     connectable = get_engine()
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=get_metadata(),
-            **conf_args
-        )
+        is_sqlite = connection.dialect.name == "sqlite"
 
-        with context.begin_transaction():
-            context.run_migrations()
+        try:
+            if is_sqlite:
+                # Disable foreign keys before Alembic starts its transaction.
+                connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+                connection.commit()
+
+                foreign_keys = connection.exec_driver_sql(
+                    "PRAGMA foreign_keys"
+                ).scalar_one()
+                connection.rollback()
+
+                if foreign_keys != 0:
+                    raise RuntimeError(
+                        "Could not disable SQLite foreign-key enforcement "
+                        "for the migration connection."
+                    )
+
+            context.configure(
+                connection=connection,
+                target_metadata=get_metadata(),
+                **conf_args
+            )
+
+            with context.begin_transaction():
+                context.run_migrations()
+
+        finally:
+            if is_sqlite:
+                # Clear any remaining transaction state before restoring FKs.
+                if connection.in_transaction():
+                    connection.rollback()
+
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+                connection.commit()
+
+                foreign_keys = connection.exec_driver_sql(
+                    "PRAGMA foreign_keys"
+                ).scalar_one()
+                connection.rollback()
+
+                if foreign_keys != 1:
+                    raise RuntimeError(
+                        "SQLite foreign-key enforcement could not be "
+                        "restored after migrations."
+                    )
+
 
 
 if context.is_offline_mode():

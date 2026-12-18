@@ -219,6 +219,4 @@ def revoke_all_user_sessions(user_id, reason):
         session_record.revoked_at = now
         session_record.revoke_reason = reason
 
-    db.session.commit()
-
     return len(active_sessions)
