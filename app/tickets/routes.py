@@ -430,6 +430,11 @@ def upload_attachment_post(ticket_id: int):
 
     file_size = dest_path.stat().st_size
 
+    if file_size == 0:
+        dest_path.unlink(missing_ok=True)
+        flash("Uploaded file is empty.", "error")
+        return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
+
     record = Attachment(
         ticket_id=ticket.id,
         uploaded_by=g.current_user.id,
@@ -447,6 +452,7 @@ def upload_attachment_post(ticket_id: int):
         db.session.rollback()
         dest_path.unlink(missing_ok=True)
         raise
+
     flash(f"Attachment '{safe_name}' uploaded.", "success")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
@@ -467,10 +473,13 @@ def download_attachment_get(ticket_id: int, attachment_id: int):
         flash("Attachment file could not be found.", "error")
         return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 
-    return send_from_directory(
+    response = send_from_directory(
         str(target_path.parent),
         target_path.name,
         as_attachment=True,
         download_name=attachment.filename,
         mimetype=attachment.content_type or "application/octet-stream",
     )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
