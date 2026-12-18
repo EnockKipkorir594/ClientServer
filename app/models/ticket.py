@@ -14,7 +14,7 @@ class Ticket(db.Model):
     ticket_reference = db.Column(db.String(32), unique=True, nullable=False, index=True)
     title = db.Column(db.String(200), nullable=False)
     description = db.Column(db.Text, nullable=False)
-    category = db.Column(db.String(60), nullable=False)
+    category = db.Column(db.String(80), nullable=False)
     category_id = db.Column(
         db.Integer,
         db.ForeignKey(

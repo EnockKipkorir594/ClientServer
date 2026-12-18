@@ -2,13 +2,14 @@ from datetime import datetime, timezone
 import secrets
 from sqlalchemy import update
 from app.models import (
+    Category,
     Comment,
     Ticket,
     TicketHistory,
     User,
     db,
 )
-from app.tickets.forms import CATEGORIES, PRIORITIES
+from app.tickets.forms import PRIORITIES
 
 
 def utc_now():
@@ -76,8 +77,16 @@ def create_ticket(requester: User, title: str, description: str, category: str, 
         return None, "Ticket title must be at least 4 characters long."
     if not clean_description or len(clean_description) < 10:
         return None, "Ticket description must be at least 10 characters long."
-    if clean_category not in CATEGORIES:
+    if not clean_category or len(clean_category) > 80:
         return None, "Invalid ticket category selected."
+
+    category = Category.query.filter(
+        db.func.lower(Category.name) == clean_category.lower(),
+        Category.is_active.is_(True),
+    ).first()
+
+    if category is None:
+        return None, "Invalid or inactive ticket category selected."
     if clean_priority not in PRIORITIES:
         return None, "Invalid ticket priority selected."
 
@@ -89,7 +98,8 @@ def create_ticket(requester: User, title: str, description: str, category: str, 
         ticket_reference=reference,
         title=clean_title,
         description=clean_description,
-        category=clean_category,
+        category=category.name,
+        category_id=category.id,
         priority=clean_priority,
         status="OPEN",
         created_by=requester.id,

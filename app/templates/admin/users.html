@@ -3,7 +3,22 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h1 class="h4 mb-0">Admin User &amp; System Overview</h1>
-  <a class="btn btn-outline-dark" href="{{ url_for('tickets.list_tickets') }}">All Tickets</a>
+  <div class="d-flex gap-2">
+    <a class="btn btn-outline-primary"
+       href="{{ url_for('admin.audit_list') }}">
+      Audit Logs
+    </a>
+    <a class="btn btn-outline-dark"
+       href="{{ url_for('tickets.list_tickets') }}">
+      All Tickets
+    </a>
+    <a
+      class="btn btn-outline-success"
+      href="{{ url_for('admin.technician_workloads') }}"
+    >
+      Technician Workloads
+    </a>
+  </div>
 </div>
 
 <div class="row g-3 mb-4">
@@ -33,6 +48,157 @@
   </div>
 </div>
 
+<div class="bg-white border rounded-3 p-3 mb-4">
+  <h2 class="h5 mb-3">Create Staff Account</h2>
+
+  <form method="post" action="{{ url_for('admin.provision_staff_post') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <div class="row g-3">
+      <div class="col-md-3">
+        <label class="form-label" for="staff_full_name">Full Name</label>
+        <input
+          class="form-control"
+          id="staff_full_name"
+          name="full_name"
+          type="text"
+          maxlength="120"
+          required
+        >
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label" for="staff_email">Email</label>
+        <input
+          class="form-control"
+          id="staff_email"
+          name="email"
+          type="email"
+          maxlength="255"
+          required
+        >
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label" for="staff_password">Password</label>
+        <input
+          class="form-control"
+          id="staff_password"
+          name="password"
+          type="password"
+          minlength="8"
+          required
+        >
+      </div>
+
+      <div class="col-md-2">
+        <label class="form-label" for="staff_role">Role</label>
+        <select class="form-select" id="staff_role" name="role" required>
+          <option value="TECHNICIAN">TECHNICIAN</option>
+          <option value="ADMIN">ADMIN</option>
+        </select>
+      </div>
+
+      <div class="col-md-1 d-flex align-items-end">
+        <button class="btn btn-primary w-100" type="submit">
+          Create
+        </button>
+      </div>
+    </div>
+  </form>
+</div>
+
+
+<div class="bg-white border rounded-3 p-3 mb-4">
+  <h2 class="h5 mb-3">Category Management</h2>
+
+  <form method="post" action="{{ url_for('admin.create_category_post') }}" class="row g-2 mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-8">
+      <label class="form-label" for="new_category_name">New Category</label>
+      <input
+        class="form-control"
+        id="new_category_name"
+        name="name"
+        type="text"
+        maxlength="80"
+        required
+      >
+    </div>
+    <div class="col-md-4 d-flex align-items-end">
+      <button class="btn btn-primary" type="submit">Create Category</button>
+    </div>
+  </form>
+
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead class="table-light">
+        <tr>
+          <th>Category</th>
+          <th>Status</th>
+          <th>Rename</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for category in categories %}
+          <tr>
+            <td>{{ category.name }}</td>
+            <td>
+              {% if category.is_active %}
+                <span class="badge bg-success">ACTIVE</span>
+              {% else %}
+                <span class="badge bg-secondary">INACTIVE</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if category.is_active %}
+                <form
+                  method="post"
+                  action="{{ url_for('admin.rename_category_post', category_id=category.id) }}"
+                  class="d-flex gap-2"
+                >
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input
+                    class="form-control form-control-sm"
+                    name="name"
+                    type="text"
+                    maxlength="80"
+                    value="{{ category.name }}"
+                    required
+                  >
+                  <button class="btn btn-sm btn-outline-primary" type="submit">Save</button>
+                </form>
+              {% else %}
+                <span class="text-muted small">Unavailable</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if category.is_active %}
+                <form
+                  method="post"
+                  action="{{ url_for('admin.deactivate_category_post', category_id=category.id) }}"
+                >
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm btn-outline-danger" type="submit">
+                    Deactivate
+                  </button>
+                </form>
+              {% else %}
+                <span class="text-muted small">Deactivated</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr>
+            <td colspan="4" class="text-muted text-center">No categories found.</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
 <div class="bg-white border rounded-3 table-responsive">
   <table class="table table-hover align-middle mb-0">
     <thead class="table-light">
@@ -44,6 +210,7 @@
         <th>Status</th>
         <th>Change Role</th>
         <th>Account Action</th>
+        <th>Sessions</th>
       </tr>
     </thead>
     <tbody>
@@ -72,13 +239,38 @@
             </form>
           </td>
           <td>
-            <form class="d-inline" method="post" action="{{ url_for('admin.update_status_post', user_id=u.id) }}">
+            <form method="post" action="{{ url_for('admin.update_status_post', user_id=u.id) }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <input type="hidden" name="is_active" value="{{ '0' if u.is_active else '1' }}">
-              <button class="btn btn-sm {{ 'btn-outline-danger' if u.is_active else 'btn-outline-success' }}" type="submit">
+
+              <input
+                class="form-control form-control-sm mb-1"
+                type="text"
+                name="reason"
+                maxlength="500"
+                placeholder="Reason required"
+                required
+              >
+
+              <button
+                class="btn btn-sm {{ 'btn-outline-danger' if u.is_active else 'btn-outline-success' }}"
+                type="submit"
+              >
                 {{ 'Deactivate' if u.is_active else 'Activate' }}
               </button>
             </form>
+          </td>
+          <td>
+            {% if u.id != user.id %}
+              <a
+                class="btn btn-sm btn-outline-primary"
+                href="{{ url_for('admin.user_sessions', user_id=u.id) }}"
+              >
+                View Sessions
+              </a>
+            {% else %}
+              <span class="text-muted small">Current account</span>
+            {% endif %}
           </td>
         </tr>
       {% endfor %}

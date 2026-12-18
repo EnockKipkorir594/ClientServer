@@ -1,0 +1,62 @@
+
+{% extends "base.html" %}
+
+{% block title %}Technician Workloads — IT Help Desk{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h1 class="h4 mb-1">Technician Workloads</h1>
+    <p class="text-muted mb-0">
+      Current assigned workload for active technicians.
+    </p>
+  </div>
+
+  <a
+    class="btn btn-outline-secondary"
+    href="{{ url_for('admin.users_list') }}"
+  >
+    Back to Administration
+  </a>
+</div>
+
+<div class="bg-white border rounded-3 table-responsive">
+  <table class="table table-hover align-middle mb-0">
+    <thead class="table-light">
+      <tr>
+        <th>Technician</th>
+        <th>Email</th>
+        <th>Active Workload</th>
+        <th>Awaiting Confirmation</th>
+        <th>Total Assigned</th>
+      </tr>
+    </thead>
+
+    <tbody>
+      {% for item in workloads %}
+        <tr>
+          <td>{{ item.technician.full_name }}</td>
+          <td>{{ item.technician.email }}</td>
+          <td>{{ item.active_workload }}</td>
+          <td>{{ item.awaiting_confirmation }}</td>
+          <td>
+            <strong>{{ item.total_assigned }}</strong>
+          </td>
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="5" class="text-center text-muted py-4">
+            No active technicians found.
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<p class="text-muted small mt-3">
+  Workload is calculated from current assignments. Archived tickets
+  and tickets outside the active or awaiting-confirmation states
+  are excluded. There is no enforced workload limit.
+</p>
+{% endblock %}
