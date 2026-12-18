@@ -1,0 +1,83 @@
+
+{% extends "base.html" %}
+
+{% block title %}User Sessions — IT Help Desk{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <div>
+    <h1 class="h4 mb-1">Active Sessions</h1>
+    <p class="text-muted mb-0">
+      {{ target.full_name }} — {{ target.email }}
+    </p>
+  </div>
+
+  <a href="{{ url_for('admin.users_list') }}"
+     class="btn btn-outline-secondary">
+    Back to Users
+  </a>
+</div>
+
+<div class="bg-white border rounded-3 table-responsive">
+  <table class="table table-hover align-middle mb-0">
+    <thead class="table-light">
+      <tr>
+        <th>Session ID</th>
+        <th>Created</th>
+        <th>Last Activity</th>
+        <th>Expires</th>
+        <th>Revoke Session</th>
+      </tr>
+    </thead>
+
+    <tbody>
+      {% for session_record in sessions %}
+        <tr>
+          <td>{{ session_record.id }}</td>
+          <td>{{ session_record.created_at }}</td>
+          <td>{{ session_record.last_activity_at }}</td>
+          <td>{{ session_record.expires_at }}</td>
+          <td>
+            <form
+              method="post"
+              action="{{ url_for(
+                'admin.revoke_user_session_post',
+                user_id=target.id,
+                session_id=session_record.id
+              ) }}"
+            >
+              <input
+                type="hidden"
+                name="csrf_token"
+                value="{{ csrf_token() }}"
+              >
+
+              <input
+                class="form-control form-control-sm mb-2"
+                type="text"
+                name="reason"
+                maxlength="500"
+                placeholder="Reason for revocation"
+                required
+              >
+
+              <button
+                class="btn btn-sm btn-outline-danger"
+                type="submit"
+              >
+                Revoke
+              </button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="5" class="text-center text-muted py-4">
+            No active sessions found for this user.
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

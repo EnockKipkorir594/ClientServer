@@ -4,9 +4,18 @@ from uuid import uuid4
 
 from flask import Blueprint, current_app, flash, g, redirect, render_template, request, send_from_directory, url_for
 from werkzeug.utils import secure_filename
+from app.models.ticket import utc_now
 
 from app.extensions import db
-from app.models import Comment, Notification, Ticket, User
+from app.models import (
+    AssignmentHistory,
+    Category,
+    Comment,
+    Notification,
+    Ticket,
+    TicketAccessRevocation,
+    User,
+)
 from app.models.attachment import Attachment
 from app.services.permissions import (
     ROLE_ADMIN,
@@ -25,7 +34,10 @@ from app.services.status_workflows import (
     restore_ticket,
     update_ticket_status,
 )
-from app.tickets.forms import CATEGORIES, PRIORITIES, STATUSES
+from app.services.technician_service import (
+    list_retained_technicians_for_ticket,
+)
+from app.tickets.forms import PRIORITIES, STATUSES
 from app.tickets.services import create_ticket_submission, list_tickets_for_actor
 
 tickets_bp = Blueprint("tickets", __name__, url_prefix="/tickets")
@@ -34,14 +46,46 @@ tickets_bp = Blueprint("tickets", __name__, url_prefix="/tickets")
 def _can_comment(user: User, ticket: Ticket) -> bool:
     if not user or not getattr(user, "is_active", False):
         return False
-    if ticket.status == "CLOSED" or getattr(ticket, "is_archived", False):
 
+    if ticket.status == "CLOSED" or getattr(ticket, "is_archived", False):
         return False
-    if not can_view_ticket(user, ticket):
+
+    if user.role == ROLE_ADMIN:
+        return True
+
+    if user.role == ROLE_USER:
+        return can_view_ticket(user, ticket)
+
+    if user.role != ROLE_TECHNICIAN:
         return False
-    if user.role == ROLE_TECHNICIAN:
-        return ticket.assigned_to == user.id
-    return True
+
+    # Current assignment always permits commenting.
+    if ticket.assigned_to == user.id:
+        return True
+
+    # A technician without a persisted ticket cannot have retained access.
+    if ticket.id is None:
+        return False
+
+    # Revocation blocks retained access.
+    if (
+        TicketAccessRevocation.query
+        .filter_by(ticket_id=ticket.id, user_id=user.id)
+        .first()
+        is not None
+    ):
+        return False
+
+    # Former technicians retain commenting access through assignment history.
+    return (
+        AssignmentHistory.query
+        .filter_by(
+            ticket_id=ticket.id,
+            from_technician_id=user.id,
+        )
+        .first()
+        is not None
+    )
 
 
 def _visible_comments_for(user: User, ticket: Ticket):
@@ -75,7 +119,10 @@ def list_tickets():
     return render_template(
         "tickets/list.html",
         tickets=tickets,
-        categories=CATEGORIES,
+        categories=[
+            category.name
+            for category in Category.query.order_by(Category.name.asc()).all()
+        ],
         priorities=PRIORITIES,
         statuses=STATUSES,
         technicians=technicians,
@@ -89,7 +136,12 @@ def list_tickets():
 def new_ticket():
     return render_template(
         "tickets/new.html",
-        categories=CATEGORIES,
+        categories=[
+            category.name
+            for category in Category.query.filter_by(is_active=True)
+            .order_by(Category.name.asc())
+            .all()
+        ],
         priorities=PRIORITIES,
         user=g.current_user,
     )
@@ -128,6 +180,17 @@ def ticket_detail(ticket_id: int):
         if g.current_user.role == ROLE_ADMIN
         else []
     )
+    retained_technicians = []
+
+    if g.current_user.role == ROLE_ADMIN:
+        retained_technicians, error = list_retained_technicians_for_ticket(
+            admin=g.current_user,
+            ticket_id=ticket.id,
+        )
+
+        if error:
+            flash(error, "error")
+            return redirect(url_for("tickets.list_tickets"))
     return render_template(
         "tickets/detail.html",
         ticket=ticket,
@@ -135,6 +198,7 @@ def ticket_detail(ticket_id: int):
         user=g.current_user,
         technicians=technicians,
         can_comment=_can_comment(g.current_user, ticket),
+        retained_technicians=retained_technicians,
     )
 
 
@@ -170,14 +234,51 @@ def add_comment_post(ticket_id: int):
             recipient_ids.add(ticket.created_by)
         if ticket.assigned_to and ticket.assigned_to != g.current_user.id:
             recipient_ids.add(ticket.assigned_to)
-        for hist in getattr(ticket, "history", []) or []:
-            if hist.event_type == "ASSIGNED" and hist.old_value and hist.old_value.startswith("TECHNICIAN:"):
-                try:
-                    prev_id = int(hist.old_value.split(":", 1)[1])
-                    if prev_id != g.current_user.id:
-                        recipient_ids.add(prev_id)
-                except ValueError:
-                    pass
+        previous_technician_ids = {
+            row[0]
+            for row in (
+                db.session.query(AssignmentHistory.from_technician_id)
+                .filter(
+                    AssignmentHistory.ticket_id == ticket.id,
+                    AssignmentHistory.from_technician_id.isnot(None),
+                )
+                .distinct()
+                .all()
+            )
+        }
+
+        revoked_technician_ids = {
+            row[0]
+            for row in (
+                db.session.query(TicketAccessRevocation.user_id)
+                .filter_by(ticket_id=ticket.id)
+                .all()
+            )
+        }
+
+        eligible_retained_ids = (
+            previous_technician_ids - revoked_technician_ids
+        )
+
+        active_retained_technician_ids = {
+            row[0]
+            for row in (
+                db.session.query(User.id)
+                .filter(
+                    User.id.in_(eligible_retained_ids),
+                    User.role == ROLE_TECHNICIAN,
+                    User.is_active.is_(True),
+                )
+                .all()
+            )
+        } if eligible_retained_ids else set()
+
+        for technician_id in active_retained_technician_ids:
+            if (
+                technician_id != g.current_user.id
+                and technician_id != ticket.assigned_to
+            ):
+                recipient_ids.add(technician_id)
     elif visibility == "INTERNAL":
         if ticket.assigned_to and ticket.assigned_to != g.current_user.id:
             recipient_ids.add(ticket.assigned_to)
@@ -327,7 +428,8 @@ def upload_attachment_post(ticket_id: int):
     dest_path = upload_dir / stored_name
     upload.save(dest_path)
 
-    file_size = dest_path.stat().st_size if dest_path.exists() else None
+    file_size = dest_path.stat().st_size
+
     record = Attachment(
         ticket_id=ticket.id,
         uploaded_by=g.current_user.id,
@@ -336,9 +438,15 @@ def upload_attachment_post(ticket_id: int):
         content_type=upload.mimetype,
         file_size=file_size,
     )
-    db.session.add(record)
-    ticket.updated_at = db.session.get(Ticket, ticket.id).updated_at
-    db.session.commit()
+
+    try:
+        db.session.add(record)
+        ticket.updated_at = utc_now()
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        dest_path.unlink(missing_ok=True)
+        raise
     flash(f"Attachment '{safe_name}' uploaded.", "success")
     return redirect(url_for("tickets.ticket_detail", ticket_id=ticket.id))
 

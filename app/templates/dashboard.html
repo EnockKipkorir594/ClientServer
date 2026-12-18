@@ -9,6 +9,12 @@
   <a class="btn btn-primary me-2" href="{{ url_for('tickets.list_tickets') }}">View Tickets</a>
   {% if user.role == "USER" %}
     <a class="btn btn-outline-primary me-2" href="{{ url_for('tickets.new_ticket') }}">Submit Ticket</a>
+    <a
+      class="btn btn-outline-success"
+      href="{{ url_for('admin.technician_workloads') }}"
+    >
+      Technician Workloads
+    </a>
   {% endif %}
   {% if user.role == "TECHNICIAN" %}
     <a class="btn btn-outline-success" href="{{ url_for('tickets.list_tickets', unassigned='1') }}">Unassigned Queue</a>

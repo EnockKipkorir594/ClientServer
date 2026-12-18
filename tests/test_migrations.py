@@ -64,7 +64,48 @@ def assert_migrated_to_head():
         text("SELECT version_num FROM alembic_version")
     ).scalar_one()
 
-    assert revision == "37925e2cb07e"
+    assert revision == "c4e81b7a2d90"
+
+    expected_categories = {
+        "Hardware",
+        "Software",
+        "Network and Connectivity",
+        "Accounts and Access",
+        "Email and Collaboration",
+        "Printers and Peripherals",
+        "Security and Malware",
+        "Other",
+    }
+
+    actual_categories = set(
+        db.session.execute(
+            text("SELECT name FROM categories")
+        ).scalars()
+    )
+
+    assert expected_categories.issubset(actual_categories)
+
+    category_index = db.session.execute(
+        text(
+            """
+            SELECT sql
+            FROM sqlite_master
+            WHERE type = 'index'
+            AND name = 'uq_categories_name_lower'
+            AND tbl_name = 'categories'
+            """
+        )
+    ).scalar_one_or_none()
+
+    assert category_index is not None
+    assert "lower(name)" in category_index.lower()
+
+    ticket_columns = {
+        column["name"]: column
+        for column in inspect(db.engine).get_columns("tickets")
+    }
+
+    assert ticket_columns["category"]["type"].length == 80
 
     with db.engine.connect() as connection:
         foreign_keys = connection.exec_driver_sql(
@@ -195,6 +236,93 @@ def test_existing_database_migrates_to_head_and_preserves_data(
         assert session.session_token_hash == "test-session-token-hash"
 
 
+def test_category_downgrade_rejects_oversized_ticket_category(
+    migration_app,
+):
+    """Downgrade must not shrink the category column when data exceeds 60."""
+
+    with migration_app.app_context():
+        upgrade(revision="head")
+
+        oversized_category = "A" * 61
+
+        with db.engine.begin() as connection:
+            connection.execute(
+                text("""
+                    INSERT INTO users (
+                        id, full_name, email, password_hash, role,
+                        is_active, failed_login_count,
+                        created_at, updated_at
+                    )
+                    VALUES (
+                        1, 'Migration Test User',
+                        'migration@test.local', 'test-password-hash',
+                        'USER', 1, 0,
+                        '2026-01-01 10:00:00',
+                        '2026-01-01 10:00:00'
+                    )
+                """)
+            )
+
+            connection.execute(
+                text("""
+                    INSERT INTO tickets (
+                        id, ticket_reference, title, description,
+                        category, priority, status, created_by,
+                        assigned_to, resolution, created_at, updated_at,
+                        resolved_at, closed_at
+                    )
+                    VALUES (
+                        1, 'MIG-000001', 'Migration test ticket',
+                        'Testing category downgrade protection.',
+                        :category, 'MEDIUM', 'OPEN', 1,
+                        NULL, NULL,
+                        '2026-01-01 10:00:00',
+                        '2026-01-01 10:00:00',
+                        NULL, NULL
+                    )
+                """),
+                {"category": oversized_category},
+            )
+
+        # First reverse the audit migration independently.
+        downgrade(revision="8a92c4f17b30")
+
+        # The category migration must refuse to shrink the column.
+        with pytest.raises(SystemExit) as exc_info:
+            downgrade(revision="37925e2cb07e")
+
+        assert exc_info.value.code == 1
+
+        with db.engine.connect() as connection:
+            stored_category = connection.execute(
+                text("""
+                    SELECT category
+                    FROM tickets
+                    WHERE id = 1
+                """)
+            ).scalar_one()
+
+            current_revision = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one()
+
+        assert stored_category == oversized_category
+        assert current_revision == "8a92c4f17b30"
+
+        with db.engine.connect() as connection:
+            category_index = connection.execute(
+                text("""
+                    SELECT name
+                    FROM sqlite_master
+                    WHERE type = 'index'
+                    AND name = 'uq_categories_name_lower'
+                """)
+            ).scalar_one_or_none()
+
+        assert category_index == "uq_categories_name_lower"
+
+
 def test_latest_migration_can_be_downgraded_and_reapplied(
     migration_app,
 ):
@@ -208,6 +336,34 @@ def test_latest_migration_can_be_downgraded_and_reapplied(
 
         # Reverse only revision 379.
         downgrade(revision="35327aa3e6fe")
+
+        category_index = db.session.execute(
+            text(
+                """
+                SELECT sql
+                FROM sqlite_master
+                WHERE type = 'index'
+                AND name = 'uq_categories_name_lower'
+                AND tbl_name = 'categories'
+                """
+            )
+        ).scalar_one_or_none()
+
+        assert category_index is None
+
+        inspector = inspect(db.engine)
+
+        ticket_columns_after_downgrade = {
+            column["name"]: column
+            for column in inspector.get_columns("tickets")
+        }
+
+        assert ticket_columns_after_downgrade["category"]["type"].length == 60
+
+        # Seeded categories must survive downgrade.
+        assert db.session.execute(
+            text("SELECT COUNT(*) FROM categories")
+        ).scalar_one() >= 8
 
         inspector = inspect(db.engine)
 
