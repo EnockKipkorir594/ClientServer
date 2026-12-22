@@ -1128,6 +1128,6 @@ SRS Version 1.0 is retained as the historical baseline and must not be silently 
 
 ## Change control
 
-Do not change an approved architectural or workflow decision informally. A proposed change must identify the affected requirement, explain the reason, assess functional/security/database/testing impact, receive the required approval, and be reflected in the SRS and this README.
+Do not change an approved architectural or workflow decision informally. A proposed change must identify the affected requirement/section, explain the reason, assess functional/security/database/testing impact, receive the required approval, and be reflected in the SRS and this README.
 
 **Implementation status:** This README documents the approved design baseline. It does not claim that the application, database schema, routes, templates, or tests have already been implemented.
