@@ -135,12 +135,11 @@ def test_public_comment_notification_routing_matrix(app):
         ctx = _setup_ticket_with_retained_and_revoked_techs()
         ticket = ctx["ticket"]
 
-        # 1. Requester posts PUBLIC comment -> current, retained, admins
+        # 1. Requester posts PUBLIC comment -> current technician and admins (not retained techs)
         comment, err = add_comment(ticket, ctx["requester"], "Any update on this?")
         assert err is None and comment.visibility == "PUBLIC"
         assert _notified_user_ids(ticket.id, "PUBLIC_COMMENT") == {
             ctx["current_tech"].id,
-            ctx["retained_tech"].id,
             ctx["admin1"].id,
             ctx["admin2"].id,
         }
@@ -148,12 +147,11 @@ def test_public_comment_notification_routing_matrix(app):
         Notification.query.filter_by(ticket_id=ticket.id).delete()
         db.session.commit()
 
-        # 2. Current technician posts PUBLIC comment -> requester, retained, admins
+        # 2. Current technician posts PUBLIC comment -> requester and admins (not retained techs)
         _, err = add_comment(ticket, ctx["current_tech"], "Checking Exchange logs.", "PUBLIC")
         assert err is None
         assert _notified_user_ids(ticket.id, "PUBLIC_COMMENT") == {
             ctx["requester"].id,
-            ctx["retained_tech"].id,
             ctx["admin1"].id,
             ctx["admin2"].id,
         }
@@ -471,6 +469,68 @@ def test_notification_routes_enforce_csrf_when_enabled(tmp_path):
         db.engine.dispose()
 
 
+def test_legacy_ticket_service_add_comment_delegates_phase7_guarantees(app):
+    from app.services.ticket_service import add_comment as legacy_add_comment
+
+    with app.app_context():
+        ctx = _setup_ticket_with_retained_and_revoked_techs()
+        ticket = ctx["ticket"]
+
+        # Rejects oversized comments
+        comment, err, code = legacy_add_comment(
+            ctx["requester"],
+            ticket.id,
+            "x" * (MAX_COMMENT_LENGTH + 1),
+        )
+        assert comment is None
+        assert err is not None
+        assert code == 400
+
+        # Enforces visibility validation for staff
+        comment, err, code = legacy_add_comment(
+            ctx["current_tech"],
+            ticket.id,
+            "Invalid vis",
+            visibility="SECRET",
+        )
+        assert comment is None
+        assert err == "Invalid comment visibility selected."
+        assert code == 400
+
+        # Valid comment creates notifications and audit event
+        comment, err, code = legacy_add_comment(
+            ctx["requester"],
+            ticket.id,
+            "Legacy path public comment",
+        )
+        assert err is None
+        assert code == 201
+        assert comment.visibility == "PUBLIC"
+        assert _notified_user_ids(ticket.id, "PUBLIC_COMMENT") == {
+            ctx["current_tech"].id,
+            ctx["admin1"].id,
+            ctx["admin2"].id,
+        }
+        audit = (
+            AuditLog.query.filter_by(target_id=ticket.id, action="COMMENT_ADDED")
+            .order_by(AuditLog.id.desc())
+            .first()
+        )
+        assert audit is not None
+
+
+def test_admin_ticket_detail_omits_unsupported_close_override(app):
+    with app.app_context():
+        ctx = _setup_ticket_with_retained_and_revoked_techs()
+        admin_id = ctx["admin1"].id
+        ticket_id = ctx["ticket"].id
+
+    client = _login_client(app, admin_id)
+    resp = client.get(f"/tickets/{ticket_id}")
+    assert resp.status_code == 200
+    assert b"Admin Close Override" not in resp.data
+
+
 def test_comment_visibility_check_constraint_and_phase7_migration_roundtrip(tmp_path):
     db_file = tmp_path / "migrate_phase7.db"
 
@@ -515,3 +575,65 @@ def test_comment_visibility_check_constraint_and_phase7_migration_roundtrip(tmp_
 
         db.session.remove()
         db.engine.dispose()
+
+
+def test_legacy_ticket_service_add_comment_delegates_phase7_guarantees(app):
+    from app.services.ticket_service import add_comment as legacy_add_comment
+
+    with app.app_context():
+        ctx = _setup_ticket_with_retained_and_revoked_techs()
+        ticket = ctx["ticket"]
+
+        # Rejects oversized comments
+        comment, err, code = legacy_add_comment(
+            ctx["requester"],
+            ticket.id,
+            "x" * (MAX_COMMENT_LENGTH + 1),
+        )
+        assert comment is None
+        assert err is not None
+        assert code == 400
+
+        # Enforces visibility validation for staff
+        comment, err, code = legacy_add_comment(
+            ctx["current_tech"],
+            ticket.id,
+            "Invalid vis",
+            visibility="SECRET",
+        )
+        assert comment is None
+        assert err == "Invalid comment visibility selected."
+        assert code == 400
+
+        # Valid comment creates notifications and audit event
+        comment, err, code = legacy_add_comment(
+            ctx["requester"],
+            ticket.id,
+            "Legacy path public comment",
+        )
+        assert err is None
+        assert code == 201
+        assert comment.visibility == "PUBLIC"
+        assert _notified_user_ids(ticket.id, "PUBLIC_COMMENT") == {
+            ctx["current_tech"].id,
+            ctx["admin1"].id,
+            ctx["admin2"].id,
+        }
+        audit = (
+            AuditLog.query.filter_by(target_id=ticket.id, action="COMMENT_ADDED")
+            .order_by(AuditLog.id.desc())
+            .first()
+        )
+        assert audit is not None
+
+
+def test_admin_ticket_detail_omits_unsupported_close_override(app):
+    with app.app_context():
+        ctx = _setup_ticket_with_retained_and_revoked_techs()
+        admin_id = ctx["admin1"].id
+        ticket_id = ctx["ticket"].id
+
+    client = _login_client(app, admin_id)
+    resp = client.get(f"/tickets/{ticket_id}")
+    assert resp.status_code == 200
+    assert b"Admin Close Override" not in resp.data

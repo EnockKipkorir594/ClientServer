@@ -9,7 +9,7 @@ from app.models import (
     User,
 )
 from app.models.ticket import utc_now
-from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN
+from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN, ROLE_USER
 
 DEFAULT_NOTIFICATION_TYPE = "GENERAL"
 COMMENT_PUBLIC_NOTIFICATION_TYPE = "PUBLIC_COMMENT"
@@ -128,6 +128,20 @@ def _get_active_admin_ids() -> set[int]:
     }
 
 
+def _get_active_requester_id(ticket: Ticket) -> int | None:
+    if not ticket.created_by:
+        return None
+    row = (
+        db.session.query(User.id)
+        .filter(
+            User.id == ticket.created_by,
+            User.is_active.is_(True),
+        )
+        .first()
+    )
+    return row[0] if row else None
+
+
 def resolve_comment_notification_recipients(
     ticket: Ticket,
     author: User,
@@ -135,38 +149,40 @@ def resolve_comment_notification_recipients(
 ) -> set[int]:
     """Resolve active notification recipients for a comment or internal note.
 
-    Routing follows the approved Phase 7 matrix:
-    - Public comment by requester: current technician, retained technicians, admins.
-    - Public comment by current technician: requester, retained technicians, admins.
-    - Public comment by previous technician: requester, current/retained technicians, admins.
+    Routing follows the SRS FR-76–FR-78 / README §9 author-role matrix:
+    - Public comment by requester: current technician, admins.
+    - Public comment by current technician: requester, admins.
+    - Public comment by previous technician: requester, current technician, admins.
     - Public comment by administrator: requester, current technician, retained technicians.
     - Internal note (staff only): administrators, current technician, retained technicians.
       Requesters with role ``USER`` are never notified about internal notes.
     """
     recipient_ids: set[int] = set()
     current_tech_id = _get_active_current_technician_id(ticket)
-    retained_tech_ids = _get_active_retained_technician_ids(ticket.id)
 
-    if current_tech_id:
-        recipient_ids.add(current_tech_id)
-    recipient_ids.update(retained_tech_ids)
-
-    if visibility == "PUBLIC":
-        requester_row = (
-            db.session.query(User.id)
-            .filter(
-                User.id == ticket.created_by,
-                User.is_active.is_(True),
-            )
-            .first()
-        )
-        if requester_row:
-            recipient_ids.add(requester_row[0])
-
-        if author.role != ROLE_ADMIN:
-            recipient_ids.update(_get_active_admin_ids())
-    elif visibility == "INTERNAL":
+    if visibility == "INTERNAL":
+        if current_tech_id:
+            recipient_ids.add(current_tech_id)
+        recipient_ids.update(_get_active_retained_technician_ids(ticket.id))
         recipient_ids.update(_get_active_admin_ids())
+    elif visibility == "PUBLIC":
+        requester_id = _get_active_requester_id(ticket)
+        if author.role == ROLE_USER:
+            if current_tech_id:
+                recipient_ids.add(current_tech_id)
+            recipient_ids.update(_get_active_admin_ids())
+        elif author.role == ROLE_TECHNICIAN:
+            if requester_id:
+                recipient_ids.add(requester_id)
+            if author.id != ticket.assigned_to and current_tech_id:
+                recipient_ids.add(current_tech_id)
+            recipient_ids.update(_get_active_admin_ids())
+        elif author.role == ROLE_ADMIN:
+            if requester_id:
+                recipient_ids.add(requester_id)
+            if current_tech_id:
+                recipient_ids.add(current_tech_id)
+            recipient_ids.update(_get_active_retained_technician_ids(ticket.id))
 
     recipient_ids.discard(author.id)
     return recipient_ids
