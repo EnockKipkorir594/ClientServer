@@ -12,7 +12,7 @@ from app.extensions import csrf, db, migrate
 from app.notifications.routes import notifications_bp
 from app.notifications.services import get_unread_count
 from app.routes.admin import admin_bp
-from app.tickets.routes import tickets_bp
+from app.tickets.routes import reconcile_attachment_storage, tickets_bp
 
 CONFIGURATIONS = {
     "development": DevelopmentConfig,
@@ -60,7 +60,6 @@ def create_app(config_name=None):
     app.register_blueprint(tickets_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(notifications_bp)
-
     @app.context_processor
     def inject_unread_notification_count():
         return {
@@ -68,6 +67,7 @@ def create_app(config_name=None):
                 getattr(g, "current_user", None)
             )
         }
+    reconcile_attachment_storage(app)
 
     @app.get("/health")
     def health_check():
