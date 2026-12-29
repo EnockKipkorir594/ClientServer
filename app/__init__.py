@@ -1,6 +1,6 @@
 import os
 
-from flask import Flask
+from flask import Flask, g
 
 from app.auth.routes import auth_bp
 from app.config import (
@@ -10,6 +10,7 @@ from app.config import (
 )
 from app.extensions import csrf, db, migrate
 from app.notifications.routes import notifications_bp
+from app.notifications.services import get_unread_count
 from app.routes.admin import admin_bp
 from app.tickets.routes import reconcile_attachment_storage, tickets_bp
 
@@ -59,6 +60,13 @@ def create_app(config_name=None):
     app.register_blueprint(tickets_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(notifications_bp)
+    @app.context_processor
+    def inject_unread_notification_count():
+        return {
+            "unread_notification_count": get_unread_count(
+                getattr(g, "current_user", None)
+            )
+        }
     reconcile_attachment_storage(app)
 
     @app.get("/health")

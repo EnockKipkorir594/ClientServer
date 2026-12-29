@@ -226,22 +226,23 @@ def assign_ticket(admin: User, ticket_id: int, technician_id: int, explanation: 
     return ticket, None, 200
 
 
-def add_comment(user: User, ticket_id: int, body: str):
+def add_comment(user: User, ticket_id: int, body: str, visibility: str = "PUBLIC"):
+    from app.communications.services import add_comment as communications_add_comment
+
     ticket = db.session.get(Ticket, ticket_id)
     if not ticket:
         return None, "Ticket not found.", 404
 
-    if not can_comment_on_ticket(user, ticket):
-        return None, "You are not authorized to comment on this ticket.", 403
+    comment, error = communications_add_comment(
+        ticket=ticket,
+        author=user,
+        body=body,
+        raw_visibility=visibility,
+    )
+    if error:
+        status_code = 403 if "not authorized" in error.lower() else 400
+        return None, error, status_code
 
-    clean_body = (body or "").strip()
-    if not clean_body:
-        return None, "Comment cannot be empty.", 400
-
-    comment = Comment(ticket_id=ticket.id, user_id=user.id, comment=clean_body)
-    ticket.updated_at = utc_now()
-    db.session.add(comment)
-    db.session.commit()
     return comment, None, 201
 
 

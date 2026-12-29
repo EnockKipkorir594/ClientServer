@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from app.extensions import db
 from app.models import (
     AssignmentHistory,
-    Notification,
     Resolution,
     ResolutionResponse,
     StatusHistory,
@@ -11,6 +10,7 @@ from app.models import (
     TicketHistory,
     User,
 )
+from app.notifications.services import create_notification
 from app.services.audit_service import record_audit_event
 from app.services.permissions import ROLE_ADMIN, ROLE_TECHNICIAN, ROLE_USER
 
@@ -57,11 +57,18 @@ def _record_status_history(
     return entry
 
 
-def _notify(user_id: int | None, ticket_id: int | None, message: str) -> None:
-    if user_id:
-        db.session.add(
-            Notification(user_id=user_id, ticket_id=ticket_id, message=message)
-        )
+def _notify(
+    user_id: int | None,
+    ticket_id: int | None,
+    message: str,
+    notification_type: str = "GENERAL",
+) -> None:
+    create_notification(
+        user_id=user_id,
+        ticket_id=ticket_id,
+        message=message,
+        notification_type=notification_type,
+    )
 
 
 def claim_ticket(ticket: Ticket, technician: User) -> tuple[bool, str]:
@@ -145,6 +152,7 @@ def claim_ticket(ticket: Ticket, technician: User) -> tuple[bool, str]:
         ticket.created_by,
         ticket.id,
         f"Ticket {ticket.ticket_reference} was claimed by {technician.full_name}.",
+        notification_type="TICKET_CLAIMED",
     )
     db.session.commit()
     return True, "Ticket claimed."
@@ -228,11 +236,17 @@ def assign_ticket(
         reason=cleaned_reason or f"Assigned to {tech.full_name}",
         details=f"From={prev_val} To=TECHNICIAN:{tech.id} Status={ticket.status}",
     )
-    _notify(tech.id, ticket.id, f"Ticket {ticket.ticket_reference} was assigned to you.")
+    _notify(
+        tech.id,
+        ticket.id,
+        f"Ticket {ticket.ticket_reference} was assigned to you.",
+        notification_type="TICKET_ASSIGNED",
+    )
     _notify(
         ticket.created_by,
         ticket.id,
         f"Ticket {ticket.ticket_reference} was assigned to {tech.full_name}.",
+        notification_type="TICKET_ASSIGNED",
     )
     db.session.commit()
     return True, "Ticket assignment updated."
@@ -308,12 +322,14 @@ def reopen_closed_ticket(
         ticket.created_by,
         ticket.id,
         f"Ticket {ticket.ticket_reference} was reopened by an administrator.",
+        notification_type="TICKET_REOPENED",
     )
     if prev_tech_id:
         _notify(
             prev_tech_id,
             ticket.id,
             f"Ticket {ticket.ticket_reference} was reopened and unassigned.",
+            notification_type="TICKET_REOPENED",
         )
     db.session.commit()
     return True, "Closed ticket reopened to OPEN."
@@ -470,6 +486,7 @@ def update_ticket_status(
         ticket.created_by,
         ticket.id,
         f"Ticket {ticket.ticket_reference} moved to {ticket.status}.",
+        notification_type="TICKET_STATUS_UPDATED",
     )
     db.session.commit()
     return True, "Ticket status updated."
@@ -601,6 +618,7 @@ def process_resolution_decision(
         prev_tech_id,
         ticket.id,
         f"Requester {decision.upper()}ed resolution for {ticket.ticket_reference}.",
+        notification_type="RESOLUTION_DECISION",
     )
     db.session.commit()
     return True, "Resolution decision recorded."

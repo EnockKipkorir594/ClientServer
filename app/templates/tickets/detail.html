@@ -111,19 +111,6 @@
         </form>
       {% endif %}
 
-      {% if ticket.status != "CLOSED" and not ticket.is_archived %}
-        <form class="row g-2 mb-3" method="post" action="{{ url_for('tickets.update_status_post', ticket_id=ticket.id) }}">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <input type="hidden" name="status" value="CLOSED">
-          <div class="col-md-9">
-            <input class="form-control" name="explanation" type="text" placeholder="Required explanation for admin closure override" required>
-          </div>
-          <div class="col-md-3 d-grid">
-            <button class="btn btn-outline-danger" type="submit">Admin Close Override</button>
-          </div>
-        </form>
-      {% endif %}
-
       {% if ticket.status == "CLOSED" and not ticket.is_archived %}
         <form class="row g-2 mb-3" method="post" action="{{ url_for('tickets.reopen_ticket_post', ticket_id=ticket.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -284,6 +271,7 @@
               <option value="PUBLIC">PUBLIC</option>
               <option value="INTERNAL">INTERNAL</option>
             </select>
+            <div class="form-text">Internal notes are visible to staff only.</div>
           </div>
         {% endif %}
 
