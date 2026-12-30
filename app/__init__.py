@@ -13,6 +13,7 @@ from app.notifications.routes import notifications_bp
 from app.notifications.services import get_unread_count
 from app.routes.admin import admin_bp
 from app.tickets.routes import reconcile_attachment_storage, tickets_bp
+from app.routes.main import main_bp
 
 CONFIGURATIONS = {
     "development": DevelopmentConfig,
@@ -56,6 +57,7 @@ def create_app(config_name=None):
     migrate.init_app(app, db)
     csrf.init_app(app)
 
+    app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(tickets_bp)
     app.register_blueprint(admin_bp)

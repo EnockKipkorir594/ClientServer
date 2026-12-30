@@ -101,8 +101,7 @@ def login_post():
 
     flash(f"Welcome back, {user.full_name}.", "success")
 
-    # Temporary destination until the dashboard module is implemented.
-    return redirect(url_for("auth.login"))
+    return redirect(url_for("main.dashboard"))
 
 
 @auth_bp.post("/logout")

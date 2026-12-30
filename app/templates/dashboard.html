@@ -1,26 +1,215 @@
 {% extends "base.html" %}
+
 {% block title %}Dashboard — IT Help Desk{% endblock %}
+
 {% block content %}
+
 <div class="bg-white p-4 border rounded-3 mb-3">
-  <h1 class="h4">Dashboard</h1>
-  <p class="mb-1"><strong>Name:</strong> {{ user.full_name }}</p>
-  <p class="mb-1"><strong>Email:</strong> {{ user.email }}</p>
-  <p class="mb-3"><strong>Role:</strong> {{ user.role }}</p>
-  <a class="btn btn-primary me-2" href="{{ url_for('tickets.list_tickets') }}">View Tickets</a>
-  {% if user.role == "USER" %}
-    <a class="btn btn-outline-primary me-2" href="{{ url_for('tickets.new_ticket') }}">Submit Ticket</a>
-    <a
-      class="btn btn-outline-success"
-      href="{{ url_for('admin.technician_workloads') }}"
-    >
-      Technician Workloads
-    </a>
-  {% endif %}
-  {% if user.role == "TECHNICIAN" %}
-    <a class="btn btn-outline-success" href="{{ url_for('tickets.list_tickets', unassigned='1') }}">Unassigned Queue</a>
-  {% endif %}
-  {% if user.role == "ADMIN" %}
-    <a class="btn btn-outline-dark" href="{{ url_for('admin.users_list') }}">Manage Users</a>
-  {% endif %}
+
+    {% if dashboard_type == "requester" %}
+        <h1 class="h4">Requester Dashboard</h1>
+    {% elif dashboard_type == "technician" %}
+        <h1 class="h4">Technician Dashboard</h1>
+    {% elif dashboard_type == "admin" %}
+        <h1 class="h4">Administrator Dashboard</h1>
+    {% endif %}
+
+    <p class="mb-1">
+        <strong>Name:</strong> {{ user.full_name }}
+    </p>
+
+    <p class="mb-1">
+        <strong>Email:</strong> {{ user.email }}
+    </p>
+
+    <p class="mb-3">
+        <strong>Role:</strong> {{ user.role }}
+    </p>
+
+    {% if dashboard_type == "requester" %}
+
+        <a
+            class="btn btn-primary mb-3"
+            href="{{ url_for('tickets.new_ticket') }}"
+        >
+            Submit Ticket
+        </a>
+
+        <h2 class="h5 mt-3">My Tickets</h2>
+
+        {% if tickets %}
+            <div class="table-responsive">
+                <table class="table table-striped align-middle">
+                    <thead>
+                        <tr>
+                            <th>Reference</th>
+                            <th>Title</th>
+                            <th>Category</th>
+                            <th>Priority</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ticket in tickets %}
+                            <tr>
+                                <td>{{ ticket.ticket_reference }}</td>
+                                <td>{{ ticket.title }}</td>
+                                <td>{{ ticket.category }}</td>
+                                <td>{{ ticket.priority }}</td>
+                                <td>{{ ticket.status }}</td>
+                                <td>
+                                    <a
+                                        href="{{ url_for(
+                                            'tickets.ticket_detail',
+                                            ticket_id=ticket.id
+                                        ) }}"
+                                        class="btn btn-sm btn-outline-primary"
+                                    >
+                                        View
+                                    </a>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="text-muted">
+                You have not submitted any tickets yet.
+            </p>
+        {% endif %}
+
+    {% elif dashboard_type == "technician" %}
+
+        <a
+            class="btn btn-primary me-2 mb-3"
+            href="{{ url_for('tickets.list_tickets') }}"
+        >
+            View All Accessible Tickets
+        </a>
+
+        <a
+            class="btn btn-outline-success mb-3"
+            href="{{ url_for(
+                'tickets.list_tickets',
+                unassigned='1'
+            ) }}"
+        >
+            Open Unassigned Queue
+        </a>
+
+        <h2 class="h5 mt-3">Your Accessible Tickets</h2>
+
+        {% if tickets %}
+            <div class="table-responsive">
+                <table class="table table-striped align-middle">
+                    <thead>
+                        <tr>
+                            <th>Reference</th>
+                            <th>Title</th>
+                            <th>Requester</th>
+                            <th>Status</th>
+                            <th>Priority</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ticket in tickets %}
+                            <tr>
+                                <td>{{ ticket.ticket_reference }}</td>
+                                <td>{{ ticket.title }}</td>
+                                <td>{{ ticket.requester.full_name }}</td>
+                                <td>{{ ticket.status }}</td>
+                                <td>{{ ticket.priority }}</td>
+                                <td>
+                                    <a
+                                        href="{{ url_for(
+                                            'tickets.ticket_detail',
+                                            ticket_id=ticket.id
+                                        ) }}"
+                                        class="btn btn-sm btn-outline-primary"
+                                    >
+                                        View
+                                    </a>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="text-muted">
+                No accessible tickets are currently available.
+            </p>
+        {% endif %}
+
+        <h2 class="h5 mt-4">Unassigned Open Tickets</h2>
+
+        {% if unassigned_tickets %}
+            <ul class="list-group">
+                {% for ticket in unassigned_tickets %}
+                    <li class="list-group-item d-flex justify-content-between align-items-center">
+                        <span>
+                            <strong>{{ ticket.ticket_reference }}</strong>
+                            — {{ ticket.title }}
+                        </span>
+                        <a
+                            href="{{ url_for(
+                                'tickets.ticket_detail',
+                                ticket_id=ticket.id
+                            ) }}"
+                            class="btn btn-sm btn-outline-success"
+                        >
+                            View
+                        </a>
+                    </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="text-muted">
+                There are no unassigned open tickets.
+            </p>
+        {% endif %}
+
+    {% elif dashboard_type == "admin" %}
+
+        <h2 class="h5 mt-3">Administration</h2>
+
+        <div class="d-flex flex-wrap gap-2">
+
+            <a
+                class="btn btn-outline-dark"
+                href="{{ url_for('admin.users_list') }}"
+            >
+                Manage Users
+            </a>
+
+            <a
+                class="btn btn-outline-success"
+                href="{{ url_for('admin.technician_workloads') }}"
+            >
+                Technician Workloads
+            </a>
+
+            <a
+                class="btn btn-outline-primary"
+                href="{{ url_for('admin.audit_list') }}"
+            >
+                Audit Logs
+            </a>
+
+        </div>
+
+        <a
+            class="btn btn-primary mt-3"
+            href="{{ url_for('tickets.list_tickets') }}"
+        >
+            View All Tickets
+        </a>
+
+    {% endif %}
+
 </div>
+
 {% endblock %}
