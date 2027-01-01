@@ -1,6 +1,6 @@
 # IT Help Desk Ticketing System
 
-A Flask-based, browser-accessible IT Help Desk Ticketing System developed for **BIT 408 — Client-Server Computing**. The project demonstrates the HTTP client-server request-response lifecycle while providing a structured workflow for submitting, assigning, discussing, resolving, confirming, and preserving IT support tickets.
+A Flask-based, browser-accessible IT Help Desk Ticketing System developed for **BIT 408 — Client-Server Computing**. The project demonstrates the HTTP client-server request-response lifecycle while providing a structured workflow for submitting, assigning, discussing, resolving, confirming, and preserving IT support tickets projct.
 
 > **Project baseline:** This README consolidates the architectural and workflow decisions approved through Phase 3.10 and the SRS Version 1.1 working baseline. It describes the agreed design; it does not claim that implementation is complete.  
 > **Document status:** SRS Version 1.1 is pending formal project developer and supervisor/evaluator sign-off. SRS Version 1.0 remains the historical baseline.
